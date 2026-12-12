@@ -57,6 +57,8 @@ The [OV7670 sketch](../ESP32_CAM/ESP32_CAM.ino) uses the diagram's video signal 
 
 #### Test with the local portal on Windows
 
+For the RFID firmware that uses a signed LAN clock on `tedata`, see [the Windows DHCP and gateway setup](terminal_lan/README.md).
+
 Keep PocketBase and the portal running on localhost. Run these commands from the project root and enter the laptop's IPv4 address on the 2.4 GHz network used by the ESP32.
 
 ```powershell
