@@ -17,6 +17,25 @@ $tokenFile = Join-Path $state 'device-token.txt'
 $sketchName = 'attendance_terminal_lan'
 $utf8 = New-Object Text.UTF8Encoding($false)
 
+function ConvertTo-AttendanceMac([string] $Value) {
+    $hex = $Value.Trim() -replace '[:-]', ''
+    if ($hex -notmatch '^[0-9A-Fa-f]{12}$' -or $hex -eq '000000000000') { return }
+    if ([Convert]::ToByte($hex.Substring(0, 2), 16) -band 1) { return }
+    return ($hex.ToUpperInvariant() -replace '([0-9A-F]{2})(?=[0-9A-F])', '$1:')
+}
+
+function Get-AttendanceMac($Adapter, [uint32] $InterfaceIndex, [string] $WlanBlock) {
+    $physical = [regex]::Match($WlanBlock, '(?im)^[ \t]*Physical address[ \t]*:[ \t]*([^\r\n]+)')
+    $mac = ConvertTo-AttendanceMac $physical.Groups[1].Value
+    if ($mac) { return $mac }
+
+    $netAdapter = Get-NetAdapter -InterfaceIndex $InterfaceIndex -ErrorAction SilentlyContinue
+    $mac = ConvertTo-AttendanceMac $netAdapter.MacAddress
+    if ($mac) { return $mac }
+
+    return ConvertTo-AttendanceMac ($Adapter.GetPhysicalAddress().ToString())
+}
+
 function Get-AttendanceNetwork {
     $profiles = @(Get-NetConnectionProfile)
     $wlan = & {
@@ -32,6 +51,7 @@ function Get-AttendanceNetwork {
         if (!$profile) { continue }
 
         $connectedSsid = $null
+        $block = ''
         for ($i = 0; $i -lt $interfaces.Count; $i++) {
             $item = $interfaces[$i]
             if ([guid]$item.Groups[1].Value -ne [guid]$adapter.Id) { continue }
@@ -55,7 +75,7 @@ function Get-AttendanceNetwork {
             Address = $ip.IPAddress
             Prefix = $ip.PrefixLength
             Router = $router.Address.IPAddressToString
-            Mac = ($adapter.GetPhysicalAddress().GetAddressBytes() | ForEach-Object { $_.ToString('X2') }) -join ':'
+            Mac = Get-AttendanceMac $adapter $ipv4.Index $block
         }
     })
     if ($connections.Count -ne 1) { throw "Connect exactly one laptop Wi-Fi adapter to $ssid." }
@@ -83,6 +103,10 @@ function Confirm-AttendanceAddress($Network, [string] $Target) {
         $Target -notmatch '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)') {
         throw "$Target must be a usable private address on $($Network.Address)/$($Network.Prefix), distinct from router $($Network.Router)."
     }
+}
+
+function Test-AttendanceReservation($Network, [string] $Target, [string] $ExpectedMac) {
+    return ($Network.Address -eq $Target -and (!$Network.Mac -or $Network.Mac -eq $ExpectedMac))
 }
 
 function Get-NodePath {
@@ -323,8 +347,8 @@ try {
 
     if ($Mode -eq 'Start') {
         if (!$settings -or !(Test-Path -LiteralPath $tokenFile)) { throw 'Run Setup-Attendance.cmd first.' }
-        if ($network.Address -ne $settings.address -or $network.Mac -ne $settings.mac) {
-            throw "DHCP gave this Wi-Fi adapter $($network.Address) with MAC $($network.Mac). Expected $($settings.address) with MAC $($settings.mac). Check the router reservation and Windows per-network random MAC setting."
+        if (!(Test-AttendanceReservation $network $settings.address $settings.mac)) {
+            throw "DHCP gave this Wi-Fi adapter $($network.Address). Expected $($settings.address) for $($settings.mac). Check the router reservation and Windows per-network random MAC setting."
         }
         if ($network.Category -ne 'Private') { throw 'Set the trusted tedata Wi-Fi profile to Private in Windows Settings.' }
         Start-AttendanceServices $node $settings
@@ -339,20 +363,34 @@ try {
         throw 'For the trusted tedata network, set its Windows Wi-Fi network profile to Private. Then rerun setup.'
     }
     Write-Host "Connected to $ssid on $($network.Adapter)."
-    Write-Host "Router $($network.Router) | laptop $($network.Address)/$($network.Prefix) | Wi-Fi MAC $($network.Mac)"
-    Write-Host "In the router DHCP settings, reserve $Address for $($network.Mac). Check leases and reservations before saving."
     Write-Host 'Turn off Random hardware addresses for tedata before making the reservation. If the MAC changes, rerun setup to see the new one.'
+    Write-Host "Router $($network.Router) | laptop $($network.Address)/$($network.Prefix)"
+    $reservationMac = $network.Mac
+    if (!$reservationMac) {
+        Write-Host "Windows did not report the MAC. In the router's connected devices or DHCP leases page, find this laptop at $($network.Address)."
+        $reservationMac = ConvertTo-AttendanceMac (Read-Host 'Enter the MAC shown for that laptop')
+        if (!$reservationMac) { throw 'Enter a valid laptop MAC address, such as 02:12:34:56:78:9A, and rerun setup.' }
+    }
+    Write-Host "In the router DHCP settings, reserve $Address for $reservationMac. Check leases and reservations before saving."
     $null = Read-Host 'Press Enter after the reservation has been saved, or press Ctrl+C to cancel'
-    if ($network.Address -ne $Address) { & ipconfig.exe /renew $network.Adapter }
+    if ($network.Address -ne $Address) {
+        Write-Host "Renewing DHCP on $($network.Adapter)..."
+        $null = & ipconfig.exe /renew $network.Adapter
+    }
     $newNetwork = Get-AttendanceNetwork
-    if ($newNetwork.Address -ne $Address -or $newNetwork.Mac -ne $network.Mac) {
-        throw "Windows currently reports $($newNetwork.Address) at $($newNetwork.Mac). Reconnect to tedata, verify the router reservation, and run setup again."
+    if ($newNetwork.Address -ne $Address) {
+        Write-Host "Windows still has $($newNetwork.Address). Verify the reservation, disconnect from tedata, and reconnect."
+        $null = Read-Host 'Press Enter once Wi-Fi has reconnected, or press Ctrl+C to cancel'
+        $newNetwork = Get-AttendanceNetwork
+    }
+    if (!(Test-AttendanceReservation $newNetwork $Address $reservationMac)) {
+        throw "Windows currently has $($newNetwork.Address). Confirm the router saved $Address for $reservationMac and that tedata is using the same Wi-Fi MAC."
     }
 
     if (!$DataDirectory) {
         $DataDirectory = if ($settings.dataDirectory) { $settings.dataDirectory } else { Join-Path $root 'backend/pocketbase/pb_data' }
     }
-    $settings = @{address=$Address; mac=$network.Mac; dataDirectory=[IO.Path]::GetFullPath($DataDirectory)}
+    $settings = @{address=$Address; mac=$reservationMac; dataDirectory=[IO.Path]::GetFullPath($DataDirectory)}
     $null = New-Item -ItemType Directory -Path $state -Force
     Start-AttendanceServices $node $settings
     Initialize-AttendanceCertificate $Address
