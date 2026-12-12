@@ -185,12 +185,12 @@ function publicProfile(record, role, email) {
     if (role === "student") {
         textFields.push("student_id_number", "academic_year", "level", "faculty", "rfid_status",
             "enrollment_status", "group_id");
-        payload.registered_courses = record.get("registered_courses") || [];
+        payload.registered_courses = require("./academic-model.js").subjectsForStudent($app, record);
     } else if (role === "professor") {
-        payload.assigned_courses = record.get("assigned_courses") || [];
+        payload.assigned_courses = require("./academic-model.js").subjectsForInstructor($app, record, role);
     } else {
         payload.name = record.getString("name") || record.getString("name_en");
-        payload.assigned_subjects = record.get("assigned_subjects") || [];
+        payload.assigned_subjects = require("./academic-model.js").subjectsForInstructor($app, record, role);
         payload.assigned_groups = record.get("assigned_groups") || [];
     }
     for (const field of textFields) {

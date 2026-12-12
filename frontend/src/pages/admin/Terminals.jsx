@@ -6,6 +6,7 @@ import Card, { CardBody, CardHeader } from '../../components/ui/Card';
 
 const fieldClass = 'w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface-1)] p-2';
 const scheduleStates = {
+  NEEDS_REVIEW: 'Review migrated timetable entry',
   READY: 'Ready to open',
   ACTIVE: 'Open now',
   OUTSIDE_WINDOW: 'Outside opening window',

@@ -28,7 +28,7 @@ Set ATTENDANCE_PUBLIC_ORIGIN to the gateway's exact HTTPS origin on the backend.
 
 ## Demo data and the attendance terminal
 
-Run seed.js only against a disposable demo database with PB_ADMIN_EMAIL and PB_ADMIN_PASSWORD. It clears the demo collections first. Provision demo login accounts individually. The seed carries draft timetable rows and historical attendance. Review and publish the timetable in the admin portal before opening room sessions. Review inactive or unrecognized cards and assign approved test cards at the student profile.
+Run seed.js against an empty disposable demo database with PB_ADMIN_EMAIL and PB_ADMIN_PASSWORD. It creates academic terms, offerings and registrations alongside the sample timetable and historical attendance. Add demo logins from **Admin → Academic**. Review and publish the timetable before opening room sessions. See the [academic catalog and upgrade guide](../docs/academic-database.md) for the admin workflow, migration checks and recovery.
 
 Before upgrading, back up PocketBase and close or reconcile any old active session. The migration preserves schedule and attendance IDs, normalizes weekday, semester and card formats, and stops on duplicate canonical card UIDs. Existing unversioned timetable rows are available for review in the timetable editor. Save and publish each active level and term to authorize terminal starts.
 

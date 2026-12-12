@@ -89,7 +89,7 @@ const otherGroup = await create("groups", { subject_id: subject.id, group_name: 
 const makeStudent = (i, groupId) => create("students", {
     name_en: "Fixture Student " + i, name_ar: "Fixture", national_id: String(80000000000010 + i),
     email: "phase2-student-" + i + "@example.invalid", faculty: "Test", major: "Test", level: "1",
-    group_id: groupId, registered_courses: [subject.id], enrollment_status: "Active",
+    group_id: groupId, enrolled_subjects: [subject.id], enrollment_status: "Active",
     rfid_card_id: "B1:00:00:0" + i, rfid_status: "active",
 });
 

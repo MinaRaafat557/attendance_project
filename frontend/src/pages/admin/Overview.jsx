@@ -15,6 +15,7 @@ const INITIAL_STATS = {
   students: 0,
   professors: 0,
   tas: 0,
+  subjects: 0,
   activeSessions: 0,
 };
 
@@ -43,11 +44,12 @@ export default function Overview() {
     }
 
     try {
-      const [rooms, students, professors, tas, activeSessions, sessionsList] = await Promise.all([
+      const [rooms, students, professors, tas, subjects, activeSessions, sessionsList] = await Promise.all([
         countCollection('rooms'),
         countCollection('students'),
         countCollection('professors'),
         countCollection('teaching_assistants'),
+        countCollection('subjects'),
         countCollection('sessions', 'Active'),
         adminCollection('sessions').getList(1, 10, {
           sort: '-start_time',
@@ -60,6 +62,7 @@ export default function Overview() {
         students,
         professors,
         tas,
+        subjects,
         activeSessions,
       });
       setRecentSessions(Array.isArray(sessionsList?.items) ? sessionsList.items : []);
@@ -99,6 +102,7 @@ export default function Overview() {
       { key: 'students', label: 'Students', value: stats.students, icon: 'school' },
       { key: 'professors', label: 'Professors', value: stats.professors, icon: 'person' },
       { key: 'tas', label: 'Teaching Assistants', value: stats.tas, icon: 'groups' },
+      { key: 'subjects', label: 'Subjects', value: stats.subjects, icon: 'book' },
       { key: 'rooms', label: 'Rooms', value: stats.rooms, icon: 'meeting_room' },
       { key: 'activeSessions', label: 'Active Sessions', value: stats.activeSessions, icon: 'event_available' },
     ],
@@ -163,7 +167,7 @@ export default function Overview() {
 
       <ErrorBanner message={error} />
 
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
         {metricCards.map((card, index) => (
           <StatCard
             key={card.key}

@@ -80,6 +80,7 @@ export default function Warnings() {
 
   const overallPct = Number(dashboard?.overall_attendance_pct || 0);
   const overallLevel = dashboard?.warning_status?.level || warningData.overall_status || 'critical';
+  const warningThreshold = dashboard?.warning_status?.threshold_pct ?? 75;
 
   return (
     <div className="space-y-6">
@@ -93,8 +94,8 @@ export default function Warnings() {
           label="Overall Attendance"
           metric={`${overallPct.toFixed(1)}%`}
           icon={<span className="material-symbols-outlined text-[22px]">percent</span>}
-          trendDirection={overallPct >= 75 ? 'up' : 'down'}
-          trendDelta={Number((overallPct - 75).toFixed(1))}
+          trendDirection={overallPct >= warningThreshold ? 'up' : 'down'}
+          trendDelta={Number((overallPct - warningThreshold).toFixed(1))}
           delay={0}
         />
         <StatCard
@@ -108,7 +109,7 @@ export default function Warnings() {
           <p className="text-[11px] font-semibold uppercase tracking-[var(--tracking-label)] text-[var(--color-text-muted)]">Overall Warning Status</p>
           <div className="mt-2 flex items-center justify-between gap-3">
             <Badge variant={levelVariant(overallLevel)}>{String(overallLevel).toUpperCase()}</Badge>
-            <span className="text-[var(--text-sm)] text-[var(--color-text-secondary)]">Threshold target: 75%</span>
+            <span className="text-[var(--text-sm)] text-[var(--color-text-secondary)]">Threshold target: {warningThreshold}%</span>
           </div>
           <ProgressBar value={overallPct} className="mt-3" />
         </Card>
@@ -116,8 +117,8 @@ export default function Warnings() {
 
       <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {subjectRows.map((row) => {
-          const thresholdPct = 25;
-          const progress = Math.max(0, Math.min(100, (row.absence_pct / thresholdPct) * 100));
+          const thresholdPct = 100 - warningThreshold;
+          const progress = thresholdPct ? Math.max(0, Math.min(100, (row.absence_pct / thresholdPct) * 100)) : row.absence_pct > 0 ? 100 : 0;
           return (
             <Card key={row.code || row.name} variant="elevated" className="p-4">
               <div className="mb-2 flex items-start justify-between gap-3">

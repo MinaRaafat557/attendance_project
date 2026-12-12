@@ -1,22 +1,50 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Card, { CardBody, CardHeader } from '../../components/ui/Card';
 import StatCard from '../../components/ui/StatCard';
-import { getApiBaseUrl } from '../../lib/apiClient';
+import { getApiBaseUrl, getAttendancePolicy, saveAcademicRecord } from '../../lib/apiClient';
 
 export default function AdminSettings() {
   const [warningThreshold, setWarningThreshold] = useState(75);
   const [dangerThreshold, setDangerThreshold] = useState(60);
   const [criticalThreshold, setCriticalThreshold] = useState(50);
   const [saved, setSaved] = useState(false);
+  const [lateMinutes, setLateMinutes] = useState(15);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
   const apiUrl = useMemo(() => getApiBaseUrl(), []);
 
-  function handleSave(event) {
+  useEffect(() => {
+    let active = true;
+    getAttendancePolicy().then((policy) => {
+      if (!active) return;
+      setWarningThreshold(policy.warning);
+      setDangerThreshold(policy.danger);
+      setCriticalThreshold(policy.critical);
+      setLateMinutes(policy.late_minutes);
+      setLoading(false);
+    }).catch((issue) => { if (active) setError(issue.message); });
+    return () => { active = false; };
+  }, []);
+
+  async function handleSave(event) {
     event.preventDefault();
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
+    setSaving(true);
+    setSaved(false);
+    setError('');
+    try {
+      await saveAcademicRecord('system_settings', 'attendance', {
+        warning: warningThreshold, danger: dangerThreshold, critical: criticalThreshold, late_minutes: lateMinutes,
+      });
+      setSaved(true);
+    } catch (issue) {
+      setError(issue.message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -65,10 +93,12 @@ export default function AdminSettings() {
               <ThresholdInput label="Warning (%)" value={warningThreshold} onChange={setWarningThreshold} />
               <ThresholdInput label="Danger (%)" value={dangerThreshold} onChange={setDangerThreshold} />
               <ThresholdInput label="Critical (%)" value={criticalThreshold} onChange={setCriticalThreshold} />
+              <ThresholdInput label="Late after (minutes)" value={lateMinutes} onChange={setLateMinutes} min={0} max={240} />
+              {error && <p role="alert">{error}</p>}
 
               <div className="flex flex-wrap items-center gap-3">
-                <Button type="submit" variant="primary">Save Policy</Button>
-                {saved ? <Badge variant="ok">Policy saved locally</Badge> : null}
+                <Button type="submit" variant="primary" disabled={loading} loading={saving}>Save Policy</Button>
+                {saved ? <span role="status">Policy saved</span> : null}
               </div>
             </form>
           </CardBody>
@@ -94,14 +124,14 @@ export default function AdminSettings() {
   );
 }
 
-function ThresholdInput({ label, value, onChange }) {
+function ThresholdInput({ label, value, onChange, min = 1, max = 100 }) {
   return (
     <label className="block">
       <span className="text-[11px] uppercase tracking-[0.12em] text-[var(--color-text-muted)]">{label}</span>
       <input
         type="number"
-        min="1"
-        max="99"
+        min={min}
+        max={max}
         value={value}
         onChange={(event) => onChange(Number(event.target.value))}
         aria-label={label}

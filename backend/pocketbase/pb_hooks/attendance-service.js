@@ -1,6 +1,7 @@
 const d = require("./attendance-domain.js");
 const auth = require("./portal-access.js");
 const faceEnrollment = require("./face-enrollment.js");
+const academic = require("./academic-model.js");
 
 const maxRoster = 10000;
 const oneDay = d.day;
@@ -32,23 +33,33 @@ function activeAccount(app, id, role) {
 function staffForSchedule(app, schedule) {
     const professor = schedule.getString("professor_id");
     const ta = schedule.getString("ta_id");
+    const offering = schedule.getString("offering_id");
+    const assignments = offering ? academic.instructors(app, offering, schedule.getString("group_id")) : null;
     return [
-        professor && activeAccount(app, professor, "professor"),
-        ta && activeAccount(app, ta, "ta"),
+        professor && (!assignments || assignments.some((row) => row.getString("professor_id") === professor)) &&
+            activeAccount(app, professor, "professor"),
+        ta && (!assignments || assignments.some((row) => row.getString("ta_id") === ta)) && activeAccount(app, ta, "ta"),
     ].filter(Boolean);
 }
 
 function enrollments(student) {
-    return new Set(d.list(student.get("registered_courses")).concat(d.list(student.get("enrolled_subjects"))));
+    return new Set(d.list(student.get("enrolled_subjects")));
 }
 
 function studentIsActive(student) {
     const blocked = ["inactive", "graduated", "suspended", "disabled"];
-    return !blocked.includes(student.getString("enrollment_status").trim().toLowerCase()) &&
-        !blocked.includes(student.getString("status").trim().toLowerCase());
+    return !blocked.includes(student.getString("enrollment_status").trim().toLowerCase());
 }
 
 function buildRoster(app, schedule) {
+    const offeringId = schedule.getString("offering_id");
+    if (offeringId) {
+        const groupId = schedule.getString("group_id");
+        const ids = academic.enrollmentRows(app, offeringId, groupId).map((row) => row.getString("student_id"));
+        if (ids.length > maxRoster) d.fail(409, "ROSTER_TOO_LARGE", "The class roster exceeds the terminal limit");
+        return (ids.length ? app.findRecordsByIds("students", ids) : []).filter(studentIsActive)
+            .map((student) => student.id).sort();
+    }
     const subject = schedule.getString("subject_id");
     const groupId = schedule.getString("group_id");
     const level = schedule.getString("level");
@@ -78,7 +89,7 @@ function roomSchedule(app, room, now) {
     const midnight = d.localMidnight(now);
     const entries = [];
     for (const localDay of [midnight, midnight + d.day]) {
-        const term = d.termAt(localDay);
+        const term = academic.scopeForDay(app, localDay);
         const weekday = d.weekdays[new Date(localDay).getUTCDay()];
         const schedules = app.findRecordsByFilter(
             "schedules",
@@ -86,6 +97,17 @@ function roomSchedule(app, room, now) {
             "start_time", 0, 0, { room, weekday, ...term }
         );
         for (const schedule of schedules) {
+            if (schedule.getString("offering_id")) {
+                const offer = readRecord(app, "subject_offerings", schedule.getString("offering_id"));
+                const catalogSubject = offer && readRecord(app, "subjects", offer.getString("subject_id"));
+                const catalogTerm = offer && readRecord(app, "academic_terms", offer.getString("term_id"));
+                const group = readRecord(app, "groups", schedule.getString("group_id"));
+                const classroom = readRecord(app, "rooms", room);
+                if (!offer || !catalogSubject || !catalogTerm || [offer, catalogSubject, catalogTerm, group, classroom]
+                    .some((row) => row?.getBool("archived"))) continue;
+                const date = new Date(localDay).toISOString().slice(0, 10);
+                if (date < catalogTerm.getString("starts_on") || date > catalogTerm.getString("ends_on")) continue;
+            }
             const window = d.occurrence(now, schedule.getString("start_time"), schedule.getString("end_time"), localDay);
             entries.push({ schedule, window, date: new Date(localDay).toISOString().slice(0, 10) });
         }
@@ -94,18 +116,19 @@ function roomSchedule(app, room, now) {
 }
 
 function chooseRoomSlot(entries) {
-    return d.chooseWindow(entries.filter(({ schedule, window }) => window && schedule.getString("version_id"))
+    return d.chooseWindow(entries.filter(({ schedule, window }) => window && schedule.getString("version_id") && !schedule.getBool("needs_review"))
         .map(({ schedule, window }) => ({ ...window, schedule })));
 }
 
-function occurrenceKey(schedule, date) {
-    const cohort = schedule.getString("group_id") || schedule.getString("section_number") || schedule.getString("level");
+function occurrenceKey(app, schedule, date) {
+    const group = readRecord(app, "groups", schedule.getString("group_id"));
+    const cohort = group?.getString("legacy_group_id") || schedule.getString("group_id") || schedule.getString("section_number") || schedule.getString("level");
     return [schedule.getString("subject_id"), schedule.getString("session_type"), cohort,
         date, schedule.getString("start_time")].join(":");
 }
 
 function hasOccurrence(app, schedule, date) {
-    return first(app, "sessions", "occurrence_key = {:key}", { key: occurrenceKey(schedule, date) });
+    return first(app, "sessions", "occurrence_key = {:key}", { key: occurrenceKey(app, schedule, date) });
 }
 
 function legacyActive(app, room) {
@@ -237,7 +260,7 @@ function courseDetails(app, schedule) {
     const subject = app.findRecordById("subjects", schedule.getString("subject_id"));
     return {
         name: subject.getString("name_en") || subject.getString("name_ar"),
-        code: subject.getString("subject_code") || subject.getString("code"),
+        code: subject.getString("code"),
     };
 }
 
@@ -268,7 +291,7 @@ function open(app, device, presentSession, input, now) {
     if (instructor.rejection) return instructor.rejection;
     const roster = buildRoster(app, schedule);
     const session = make(app, "sessions", {
-        schedule_id: schedule.id, room_id: room, occurrence_key: occurrenceKey(schedule, slot.date),
+        schedule_id: schedule.id, room_id: room, occurrence_key: occurrenceKey(app, schedule, slot.date),
         professor_id: schedule.getString("professor_id"), ta_id: schedule.getString("ta_id"),
         opened_by: instructor.account.id, status: "Active",
         scheduled_start: new Date(slot.start).toISOString(), scheduled_end: new Date(slot.end).toISOString(),
@@ -286,7 +309,10 @@ function checkIn(app, session, input, now) {
     const schedule = app.findRecordById("schedules", session.getString("schedule_id"));
     const subject = schedule.getString("subject_id");
     if (!rosterFor(app, session).includes(student.id)) {
-        return enrollments(student).has(subject)
+        const offering = schedule.getString("offering_id");
+        const enrolled = offering ? academic.enrollmentRows(app, offering).some((row) => row.getString("student_id") === student.id)
+            : enrollments(student).has(subject);
+        return enrolled
             ? reject(403, "WRONG_GROUP", "Student is outside this roster")
             : reject(403, "NOT_ENROLLED", "Student is not enrolled");
     }
@@ -299,7 +325,7 @@ function checkIn(app, session, input, now) {
 }
 
 function appendCheckIn(app, session, studentId, subjectId, now, details) {
-    const status = d.attendanceStatus(now, d.timestamp(session.getString("scheduled_start")));
+    const status = d.attendanceStatus(now, d.timestamp(session.getString("scheduled_start")), academic.policy(app).late_minutes);
     appendMark(app, session, studentId, subjectId, status, now, details);
     return status;
 }
@@ -513,7 +539,7 @@ function roomDrafts(app, principal, roomId, now) {
     const scopes = new Map();
     for (const day of [today, today + d.day]) {
         const date = new Date(day);
-        const term = d.termAt(day);
+        const term = academic.scopeForDay(app, day);
         const key = term.semester + term.academic_year;
         if (!scopes.has(key)) scopes.set(key, { term, days: [] });
         scopes.get(key).days.push({ weekday: d.weekdays[date.getUTCDay()], date: date.toISOString().slice(0, 10) });
@@ -549,7 +575,8 @@ function terminalStatus(app, principal, roomId, now) {
     const schedule = entries.map(({ schedule, window, date }) => {
         const staff = staffForSchedule(app, schedule);
         let state = "READY";
-        if (!schedule.getString("version_id")) state = "UNPUBLISHED";
+        if (schedule.getBool("needs_review")) state = "NEEDS_REVIEW";
+        else if (!schedule.getString("version_id")) state = "UNPUBLISHED";
         else if (active?.getString("schedule_id") === schedule.id && window) state = "ACTIVE";
         else if (!window) state = "OUTSIDE_WINDOW";
         else if (active || legacy) state = "ROOM_BUSY";

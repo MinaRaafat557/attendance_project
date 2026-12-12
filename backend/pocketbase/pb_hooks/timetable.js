@@ -1,4 +1,6 @@
 const domain = require("./attendance-domain.js");
+const academic = require("./academic-model.js");
+const catalog = require("./academic-admin.js");
 
 const maxEntries = 500;
 const listScope = "level = {:level} && semester = {:semester} && academic_year = {:academic_year}";
@@ -25,6 +27,7 @@ function scopeFrom(input, defaults = {}) {
 function rowData(row) {
     const data = { id: row.id };
     for (const field of timetableFields) data[field] = row.getString(field);
+    if (row.getString("offering_id")) data.offering_id = row.getString("offering_id");
     return data;
 }
 
@@ -76,7 +79,19 @@ function validateEntry(app, entry, scope) {
         domain.fail(400, "INVALID_TIMETABLE_ENTRY", "Check the weekday, time range, slot and session type");
     }
     const subject = related(app, "subjects", row.subject_id, "Unknown timetable subject");
-    related(app, "rooms", row.room_id, "Unknown timetable room");
+    const room = related(app, "rooms", row.room_id, "Unknown timetable room");
+    if (subject.getBool("archived") || room.getBool("archived")) domain.fail(409, "ARCHIVED_TIMETABLE_RECORD", "Choose an active room and subject");
+    const term = findOne(app, "academic_terms", listTerm, scope);
+    const offer = term && findOne(app, "subject_offerings", "subject_id = {:subject} && term_id = {:term}", {
+        subject: subject.id, term: term.id,
+    });
+    if (term && (!offer || term.getBool("archived") || offer.getBool("archived"))) {
+        domain.fail(409, "SUBJECT_NOT_OFFERED", "Add this subject to the selected academic term before scheduling it");
+    }
+    if (entry.offering_id && entry.offering_id !== offer?.id) {
+        domain.fail(400, "INVALID_OFFERING", "Choose the offering for this subject and term");
+    }
+    if (offer) row.offering_id = offer.id;
     const subjectLevel = subject.getString("level");
     if (subjectLevel && /^[1-4]$/.test(subjectLevel) && subjectLevel !== scope.level) {
         domain.fail(400, "SUBJECT_LEVEL_MISMATCH", "Subject level does not match the timetable");
@@ -88,12 +103,21 @@ function validateEntry(app, entry, scope) {
     if (row.ta_id) related(app, "teaching_assistants", row.ta_id, "Unknown assigned teaching assistant");
     if (row.group_id) {
         const group = related(app, "groups", row.group_id, "Unknown timetable group");
-        if (group.getString("subject_id") !== row.subject_id) {
+        if (offer) catalog.groupInOffering(app, group.id, offer.id);
+        else if (group.getString("subject_id") !== row.subject_id) {
             domain.fail(400, "GROUP_SUBJECT_MISMATCH", "The selected group belongs to a different subject");
         }
     }
-    if (row.session_type === "section" && !row.group_id && !row.section_number) {
+    if (row.session_type === "section" && !row.group_id && (offer || !row.section_number)) {
         domain.fail(400, "INVALID_TIMETABLE_ENTRY", "Assign a group or section number");
+    }
+    if (offer) {
+        const assigned = academic.instructors(app, offer.id, row.group_id);
+        for (const field of ["professor_id", "ta_id"]) {
+            if (row[field] && !assigned.some((item) => item.getString(field) === row[field])) {
+                domain.fail(400, "INSTRUCTOR_NOT_ASSIGNED", "Assign the instructor to this offering or group first");
+            }
+        }
     }
     return row;
 }
@@ -107,6 +131,10 @@ function actorKey(principal) {
 }
 
 function cohort(app, row, groupCache) {
+    if (row.offering_id) {
+        return { students: academic.enrollmentRows(app, row.offering_id, row.group_id).map((item) => item.getString("student_id")),
+            section: "", all: false };
+    }
     if (!row.group_id) return { students: [], section: row.section_number, all: !row.section_number };
     if (!groupCache[row.group_id]) {
         const group = related(app, "groups", row.group_id, "Unknown timetable group");
@@ -210,12 +238,15 @@ function publish(app, principal, id) {
         for (const entry of entries) {
             const row = new Record(schedules);
             for (const field of timetableFields) row.set(field, entry[field]);
+            if (entry.offering_id) row.set("offering_id", entry.offering_id);
             row.set("duration_minutes", domain.minutes(entry.end_time) - domain.minutes(entry.start_time));
             row.set("version_id", revision.id);
             row.set("is_active", true);
             tx.save(row);
         }
         revision.set("is_active", true);
+        const term = findOne(tx, "academic_terms", listTerm, scope);
+        if (term) revision.set("term_id", term.id);
         revision.set("published_actor", actorKey(principal));
         if (principal.infrastructure) revision.set("published_by", principal.sub);
         revision.set("published_at", new Date().toISOString());
@@ -225,7 +256,7 @@ function publish(app, principal, id) {
 }
 
 function read(app, principal, input, now) {
-    const scope = scopeFrom(input, { level: "1", ...domain.termAt(domain.localMidnight(now)) });
+    const scope = scopeFrom(input, { level: "1", ...academic.scopeForDay(app, domain.localMidnight(now)) });
     const current = activeVersion(app, scope);
     const drafts = app.findRecordsByFilter("schedule_versions", listScope + " && draft_owner = {:actor}",
         "-revision_number,-saved_at,-id", 0, 0, { ...scope, actor: actorKey(principal) });

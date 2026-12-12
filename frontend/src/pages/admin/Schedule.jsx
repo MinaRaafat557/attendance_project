@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { adminCollection } from "../../lib/adminCollection";
+import { AcademicEditor, allOptions } from "./Academic";
 import {
   getAdminSchedule,
   publishScheduleVersion,
@@ -135,6 +136,8 @@ export default function AdminSchedule() {
   const [groups, setGroups] = useState([]);
   const [professors, setProfessors] = useState([]);
   const [tas, setTAs] = useState([]);
+  const [academic, setAcademic] = useState({});
+  const [quickAdd, setQuickAdd] = useState("");
 
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -225,9 +228,18 @@ export default function AdminSchedule() {
     return map;
   }, [rooms]);
 
+  const scopeTerm = academic.academic_terms?.find((term) => !term.archived &&
+    term.academic_year === filters.academic_year && term.semester === filters.semester);
+  const offerings = useMemo(() => Object.fromEntries((academic.subject_offerings || [])
+    .filter((offer) => !offer.archived && offer.term_id === scopeTerm?.id).map((offer) => [offer.subject_id, offer])),
+    [academic.subject_offerings, scopeTerm]);
+
+  const scopedGroups = useMemo(() => groups.filter((group) => !group.archived && (scopeTerm
+    ? offerings[group.subject_id]?.id === group.offering_id : !group.offering_id)), [groups, scopeTerm, offerings]);
+
   const groupByName = useMemo(() => {
     const map = {};
-    for (const row of groups) {
+    for (const row of scopedGroups) {
       const key = normalizeLookupValue(row.group_name);
       if (key) {
         const subjectKey = row.subject_id + ":" + key;
@@ -235,12 +247,13 @@ export default function AdminSchedule() {
       }
     }
     return map;
-  }, [groups]);
+  }, [scopedGroups]);
 
   const modalSubjects = useMemo(() => {
     const level = String(modal.form?.level || "").trim();
-    return subjects.filter((subject) => subjectMatchesLevel(subject, level));
-  }, [subjects, modal.form?.level]);
+    return subjects.filter((subject) => !subject.archived && subjectMatchesLevel(subject, level) &&
+      (!scopeTerm || offerings[subject.id]));
+  }, [subjects, modal.form?.level, scopeTerm, offerings]);
 
   useEffect(() => {
     loadLookups();
@@ -266,19 +279,21 @@ export default function AdminSchedule() {
     setError("");
 
     try {
-      const [subjectRes, roomRes, groupRes, professorRes, taRes] = await Promise.all([
+      const [subjectRes, roomRes, groupRes, professorRes, taRes, metadata] = await Promise.all([
         adminCollection("subjects").getFullList({ sort: "code" }),
         adminCollection("rooms").getFullList({ sort: "room_code" }),
         adminCollection("groups").getFullList({ sort: "group_name" }),
         adminCollection("professors").getFullList({ sort: "name_en" }),
         adminCollection("teaching_assistants").getFullList({ sort: "name" }),
+        Promise.all(["academic_terms", "subject_offerings", "departments"].map(async (type) => [type, await allOptions(type)])),
       ]);
 
       setSubjects(subjectRes);
-      setRooms(roomRes);
+      setRooms(roomRes.filter((room) => !room.archived));
       setGroups(groupRes);
       setProfessors(professorRes);
       setTAs(taRes);
+      setAcademic(Object.fromEntries(metadata));
     } catch (loadError) {
       setError("Failed to load schedule metadata.");
       console.error(loadError);
@@ -348,6 +363,7 @@ export default function AdminSchedule() {
   }
 
   function closeModal() {
+    setQuickAdd("");
     setModal({ open: false, mode: "create", errors: [], form: null });
   }
 
@@ -386,7 +402,7 @@ export default function AdminSchedule() {
       issues.push("Session type must be lecture or section.");
     }
     if (!form.professor_id && !form.ta_id) issues.push("Assign a professor or teaching assistant.");
-    if (!form.group_id) issues.push("Group is required.");
+    if (sessionType === "section" && !form.group_id) issues.push("Group is required for a section.");
     if (!DAY_OPTIONS.some((day) => day.value === form.day_of_week)) issues.push("Choose a valid weekday.");
     if (!form.lecture_slot) issues.push("Slot is required.");
     if (!form.level) issues.push("Level is required.");
@@ -533,7 +549,7 @@ export default function AdminSchedule() {
       if (!subject) rowIssues.push(`Unknown subject_code: ${row.subject_code || "(empty)"}`);
       if (!slotInfo) rowIssues.push(`Invalid lecture_slot: ${slot || "(empty)"}`);
       if (!room) rowIssues.push(`Unknown room_name: ${row.room_name || "(empty)"}`);
-      if (!group) rowIssues.push(`Unknown or ambiguous group_name for this subject: ${row.group_name || "(empty)"}`);
+      if (!group && (row.group_name || sessionType === "section")) rowIssues.push(`Unknown or ambiguous group_name for this subject: ${row.group_name || "(empty)"}`);
       if (row.professor_email && !professor) rowIssues.push(`Unknown professor_email: ${row.professor_email}`);
       if (row.ta_email && !ta) rowIssues.push(`Unknown ta_email: ${row.ta_email}`);
       if (!professor && !ta) rowIssues.push("Assign a professor or teaching assistant.");
@@ -973,6 +989,25 @@ export default function AdminSchedule() {
               </button>
             </div>
 
+            {scopeTerm && <div className="flex flex-wrap gap-3 px-5 pt-4 text-sm">
+              <button type="button" className="underline" onClick={() => setQuickAdd("subjects")}>Add subject to this term</button>
+              <button type="button" className="underline" disabled={!offerings[modal.form.subject_id]} onClick={() => setQuickAdd("groups")}>Add group</button>
+            </div>}
+            {quickAdd && scopeTerm && <div className="m-5 rounded-md border border-[var(--color-border)] p-4">
+              <AcademicEditor key={quickAdd} resource={quickAdd}
+                initial={quickAdd === "subjects" ? { level: modal.form.level } : { offering_id: offerings[modal.form.subject_id]?.id }}
+                offerTermId={quickAdd === "subjects" ? scopeTerm.id : undefined}
+                options={{ ...academic, subjects, subject_offerings: Object.values(offerings) }}
+                onCancel={() => setQuickAdd("")} onDone={(row) => {
+                  if (quickAdd === "subjects") {
+                    setModal((prev) => ({ ...prev, form: { ...prev.form, subject_id: row.id, group_id: "", section_number: "" } }));
+                  } else {
+                    setModal((prev) => ({ ...prev, form: { ...prev.form, group_id: row.id, section_number: String(row.section_number) } }));
+                  }
+                  setQuickAdd("");
+                  void loadLookups();
+                }} />
+            </div>}
             <div className="p-5 grid md:grid-cols-2 gap-4">
               <label className="space-y-1">
                 <span className="text-xs text-[var(--color-text-secondary)]">Subject</span>
@@ -1077,7 +1112,7 @@ export default function AdminSchedule() {
                   className="w-full px-3 py-2 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-sm"
                 >
                   <option value="">Select group</option>
-                  {groups.filter((group) => group.subject_id === modal.form.subject_id).map((group) => (
+                  {scopedGroups.filter((group) => group.subject_id === modal.form.subject_id).map((group) => (
                     <option key={group.id} value={group.id}>
                       {group.group_name} {group.section_number ? `(S${group.section_number})` : ""}
                     </option>

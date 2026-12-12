@@ -142,6 +142,92 @@ check(await request("/api/custom/admin/schedule/publish", {
     ...admin, method: "POST", body: { version_id: draft },
 }), 200, "Publish a draft as an app administrator");
 assert.notEqual((await request(path("rooms"), admin)).status, 200);
+const academic = "/api/custom/admin/academic/";
+const add = async (name, body) => check(await request(academic + name, { ...admin, method: "POST", body }), 201, "Create " + name).data;
+const edit = async (name, id, body) => check(await request(academic + name + "/" + id, { ...admin, method: "PATCH", body }), 200, "Edit " + name).data;
+check(await request(academic + "subjects", student), 401, "Student cannot list the admin catalog");
+check(await request(academic + "departments", { cookie: admin.cookie, method: "POST", body: { code: "CS", name: "Computing" } }),
+    401, "Catalog writes require CSRF");
+const department = await add("departments", { code: "CS", name: "Computing" });
+const today = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric",
+    month: "2-digit", day: "2-digit", weekday: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+}).formatToParts().map((part) => [part.type, part.value]));
+const yearStart = Number(today.month) >= 9 ? Number(today.year) : Number(today.year) - 1;
+const currentSemester = Number(today.month) >= 2 && Number(today.month) <= 8 ? "second" : "first";
+const termBody = (semester) => ({ academic_year: yearStart + "-" + (yearStart + 1), semester,
+    starts_on: semester === "first" ? yearStart + "-09-01" : (yearStart + 1) + "-02-01",
+    ends_on: semester === "first" ? (yearStart + 1) + "-01-31" : (yearStart + 1) + "-08-31" });
+const term = await add("academic_terms", termBody(currentSemester));
+const anotherTerm = await add("academic_terms", termBody(currentSemester === "first" ? "second" : "first"));
+const subjectInput = { code: "db-101", name_en: "Databases", name_ar: "قواعد البيانات", department_id: department.id,
+    level: "4", credit_hours: 3, subject_type: "both", description: "" };
+const catalogSubject = await add("subjects", subjectInput);
+assert.equal(catalogSubject.code, "DB-101");
+check(await request(academic + "subjects", { ...admin, method: "POST", body: subjectInput }), 409, "Reject duplicate subject code");
+const anotherSubject = await add("subjects", { ...subjectInput, code: "CS-102", offer_term_id: anotherTerm.id });
+const offering = await add("subject_offerings", { subject_id: catalogSubject.id, term_id: term.id });
+const anotherOffering = check(await request(academic + "subject_offerings?subject_id=" + anotherSubject.id, admin), 200,
+    "List inline-created offering").data.items[0];
+assert.equal(anotherOffering.term_id, anotherTerm.id);
+const groupInput = { offering_id: offering.id, group_name: "Section A", section_number: 1, max_capacity: 1 };
+const group = await add("groups", groupInput);
+const anotherGroup = await add("groups", { ...groupInput, offering_id: anotherOffering.id, group_name: "Section B", section_number: 2 });
+const fresh = await add("students", { name_en: "Catalog Student", name_ar: "طالب", email: "catalog-student@example.invalid",
+    student_id_number: "CAT-1", national_id: "90000000000211", level: "4", faculty: "Engineering", major: "Computing",
+    rfid_card_id: "0A:00:00:01", rfid_status: "active", account: { password } });
+const withoutLogin = await add("teaching_assistants", { name: "Catalog TA", email: "catalog-ta@example.invalid" });
+assert.equal(withoutLogin.account, null);
+await edit("teaching_assistants", withoutLogin.id, { account: { password } });
+check(await request(browser + "login", { method: "POST", body: { role: "ta", email: withoutLogin.email, password } }), 200, "Sign in as new TA");
+check(await request(browser + "login", { method: "POST", body: { role: "student", email: fresh.email, password } }), 200, "Sign in as new student");
+const faculty = await add("professors", { name_en: "Catalog Professor", name_ar: "أستاذ", email: "catalog-prof@example.invalid",
+    national_id: "90000000000212", department_id: department.id, account: { password } });
+check(await request(browser + "login", { method: "POST", body: { role: "professor", email: faculty.email, password } }), 200, "Sign in as new professor");
+await add("teaching_assignments", { offering_id: offering.id, professor_id: faculty.id });
+const registration = await add("enrollments", { offering_id: offering.id, student_id: fresh.id, group_id: group.id });
+await add("enrollments", { offering_id: anotherOffering.id, student_id: fresh.id, group_id: anotherGroup.id });
+check(await request(academic + "enrollments/" + registration.id, { ...admin, method: "PATCH",
+    body: { group_id: anotherGroup.id } }), 400, "Reject wrong offering group");
+const overflow = await add("students", { name_en: "Overflow Student", name_ar: "طالب", email: "overflow@example.invalid",
+    student_id_number: "CAT-2", national_id: "90000000000213", level: "4", faculty: "Engineering", major: "Computing" });
+check(await request(academic + "enrollments", { ...admin, method: "POST",
+    body: { offering_id: offering.id, student_id: overflow.id, group_id: group.id } }), 409, "Enforce group capacity");
+const auditorium = await add("rooms", { room_code: "CAT-101", building: "Campus", capacity: 30, room_type: "Classroom", equipment: [] });
+const policy = { warning: 80, danger: 62, critical: 52, late_minutes: 1 };
+await edit("system_settings", "attendance", policy);
+assert.deepEqual(check(await request("/api/custom/attendance-policy", student), 200, "Read effective policy").data, policy);
+const minute = Number(today.hour) * 60 + Number(today.minute);
+const wall = (time) => String(Math.floor(time / 60)).padStart(2, "0") + ":" + String(time % 60).padStart(2, "0");
+if (minute > 2 && minute < 1438) {
+    const timetable = await request("/api/custom/admin/schedule/save", {
+        ...admin, method: "POST", body: { level: "4", semester: term.semester, academic_year: term.academic_year, base_version_id: "",
+            entries: [{ subject_id: catalogSubject.id, professor_id: faculty.id, room_id: auditorium.id, group_id: group.id,
+                day_of_week: today.weekday.toLowerCase(), session_type: "section", start_time: wall(minute - 2),
+                end_time: wall(Math.min(minute + 15, 1439)) }] },
+    });
+    const version = check(timetable, 200, "Save offering timetable").data.version_id;
+    check(await request("/api/custom/admin/schedule/publish", { ...admin, method: "POST", body: { version_id: version } }),
+        200, "Publish offering timetable");
+    const device = check(await request("/api/custom/admin/devices", { ...admin, method: "POST",
+        body: { room_id: auditorium.id, label: "Catalog terminal" } }), 201, "Provision term test device").data;
+    const facultyAccount = check(await request(pinSetupPath, admin), 200, "List newly created instructors").data
+        .find((item) => item.email === faculty.email);
+    check(await request(pinSetupPath, { ...admin, method: "POST", body: { account_id: facultyAccount.id, pin: "0123" } }), 204, "Set subject instructor PIN");
+    const useDevice = (route, body) => request("/api/device/v1/" + route, {
+        method: "POST", body, bearer: device.device_token, operation: randomBytes(16).toString("hex"),
+    });
+    const opened = check(await useDevice("session/start", { pin: "0123" }), 200, "Open normalized roster session");
+    assert.equal(opened.total, 1);
+    check(await useDevice("attendance", { session_id: opened.session_id, rfid_uid: "0A:00:00:01" }), 200, "Register enrolled student");
+    const mark = check(await request(path("attendance_records") + "?filter=" + encodeURIComponent('session_id="' + opened.session_id + '"'),
+        { bearer: native }), 200, "Read attendance mark").items[0];
+    assert.equal(mark.status, "Late");
+    check(await useDevice("session/close", { session_id: opened.session_id, pin: "0123" }), 200, "Close normalized roster session");
+    await edit("groups", group.id, { archived: true });
+    assert.equal(check(await request(path("attendance_records") + "/" + mark.id, { bearer: native }), 200, "Archived groups preserve marks").status, "Late");
+}
+assert.ok(check(await request(academic + "audit_logs", admin), 200, "List administrative audit log").data.items.length > 10);
+console.log("PASS academic catalog, optional accounts, scoped enrollment, policy and normalized attendance");
 check(await request(browser + "login", { method: "POST", origin: "https://example.invalid",
     body: { role: "admin", email: admin.email, password } }), 403, "Reject foreign login");
 check(await request(browser + "login", { method: "POST",

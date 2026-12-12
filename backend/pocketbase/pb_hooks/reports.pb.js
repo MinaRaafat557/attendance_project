@@ -165,7 +165,7 @@ routerAdd("GET", "/api/custom/attendance-report", (c) => {
 
         if (claims.role === "student") {
             const student = $app.findRecordById("students", claims.sub);
-            const registeredCourses = student.get("registered_courses");
+            const registeredCourses = require(__hooks + "/academic-model.js").subjectsForStudent($app, student);
             const enrolledSubjects = student.get("enrolled_subjects");
 
             let allowed = false;
@@ -306,7 +306,7 @@ routerAdd("GET", "/api/custom/student-warnings", (c) => {
         return c.json(404, { status: "error", code: "STUDENT_NOT_FOUND", message: "Student not found" });
     }
 
-    const registeredCourses = student.get("registered_courses");
+    const registeredCourses = require(__hooks + "/academic-model.js").subjectsForStudent($app, student);
     let courseIds = Array.isArray(registeredCourses) ? registeredCourses.filter(Boolean) : [];
 
     if (courseIds.length === 0) {
@@ -361,6 +361,7 @@ routerAdd("GET", "/api/custom/student-warnings", (c) => {
             else if (st === "Excused") excused++;
         }
 
+        const policy = require(__hooks + "/academic-model.js").policy($app);
         const totalSessions = present + absent + late;
         const attendedSessions = present + late; // Late still counts as attended
         const percentage = totalSessions > 0 ? (attendedSessions / totalSessions) * 100 : 100;
@@ -370,22 +371,22 @@ routerAdd("GET", "/api/custom/student-warnings", (c) => {
         let warningLevel = "none";
         let warningMessage = "";
 
-        if (percentage < 50) {
+        if (percentage < policy.critical) {
             warningLevel = "critical";
-            warningMessage = "تحذير حرج: نسبة الحضور أقل من 50% - قد يتم حرمانك من المادة";
-        } else if (percentage < 60) {
+            warningMessage = "تحذير حرج: نسبة الحضور أقل من " + policy.critical + "% - قد يتم حرمانك من المادة";
+        } else if (percentage < policy.danger) {
             warningLevel = "danger";
-            warningMessage = "تحذير خطير: نسبة الحضور أقل من 60%";
-        } else if (percentage < 75) {
+            warningMessage = "تحذير خطير: نسبة الحضور أقل من " + policy.danger + "%";
+        } else if (percentage < policy.warning) {
             warningLevel = "warning";
-            warningMessage = "تنبيه: نسبة الحضور أقل من 75%";
+            warningMessage = "تنبيه: نسبة الحضور أقل من " + policy.warning + "%";
         }
 
         if (warningLevel !== "none") {
             // Calculate how many absences left before next threshold
             let nextThreshold, nextLabel;
-            if (percentage >= 60) { nextThreshold = 60; nextLabel = "danger (60%)"; }
-            else if (percentage >= 50) { nextThreshold = 50; nextLabel = "critical (50%)"; }
+            if (percentage >= policy.danger) { nextThreshold = policy.danger; nextLabel = "danger (" + policy.danger + "%)"; }
+            else if (percentage >= policy.critical) { nextThreshold = policy.critical; nextLabel = "critical (" + policy.critical + "%)"; }
             else { nextThreshold = 0; nextLabel = "denied"; }
 
             const maxAbsences = Math.floor(totalSessions * (1 - nextThreshold / 100));

@@ -83,6 +83,28 @@ export async function adminRecords(collection, options = {}) {
   return result?.data;
 }
 
+export async function academicRecords(resource, params = {}) {
+  const result = await request("/api/custom/admin/academic/" + resource, { params });
+  return result.data;
+}
+
+export async function saveAcademicRecord(resource, id, body) {
+  const result = await request("/api/custom/admin/academic/" + resource + (id ? "/" + encodeURIComponent(id) : ""), {
+    method: id ? "PATCH" : "POST", body,
+  });
+  return result.data;
+}
+
+export async function getAttendancePolicy() {
+  const result = await request("/api/custom/attendance-policy");
+  return result.data;
+}
+
+export async function getAdminStudentSessionIds(id) {
+  const result = await request("/api/custom/admin/student-sessions/" + encodeURIComponent(id));
+  return result.data;
+}
+
 export async function getProfessorCourses(professorId) {
   const payload = await request("/api/custom/professor/courses", {
     method: "GET",

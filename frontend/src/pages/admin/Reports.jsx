@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { adminCollection } from "../../lib/adminCollection";
+import { allOptions } from "./Academic";
 import {
   exportToExcel,
   exportToPDF,
   getSubjectAttendanceExportData,
+  academicRecords,
+  getAdminStudentSessionIds,
+  getAttendancePolicy,
 } from "../../lib/apiClient";
 import Skeleton from "../../components/ui/Skeleton";
 import ErrorBanner from "../../components/ui/ErrorBanner";
@@ -18,10 +22,10 @@ function normalizeLevel(value) {
   return String(value || "").trim();
 }
 
-function warningFromAttendancePct(attendancePct) {
-  if (attendancePct < 50) return "critical";
-  if (attendancePct < 60) return "danger";
-  if (attendancePct < 75) return "warning";
+function warningFromAttendancePct(attendancePct, policy) {
+  if (attendancePct < policy.critical) return "critical";
+  if (attendancePct < policy.danger) return "danger";
+  if (attendancePct < policy.warning) return "warning";
   return "ok";
 }
 
@@ -49,6 +53,13 @@ export default function AdminReports() {
   const [schedules, setSchedules] = useState([]);
   const [professors, setProfessors] = useState([]);
   const [tas, setTAs] = useState([]);
+  const [terms, setTerms] = useState([]);
+  const [groups, setGroups] = useState([]);
+  const [policy, setPolicy] = useState({ warning: 75, danger: 60, critical: 50 });
+  const [catalogFilters, setCatalogFilters] = useState({ term: "", group: "", instructor: "", student: "" });
+  const [studentSearch, setStudentSearch] = useState("");
+  const [studentOptions, setStudentOptions] = useState([]);
+  const [studentSessions, setStudentSessions] = useState(null);
 
   const [sessionFilters, setSessionFilters] = useState({
     level: searchParams.get("session_level") || "",
@@ -159,20 +170,23 @@ export default function AdminReports() {
     if (activeTab === "warnings") {
       loadWarnings();
     }
-  }, [activeTab, subjects, warningFilters.level, warningFilters.subject_id, warningFilters.threshold]);
+  }, [activeTab, subjects, warningFilters.level, warningFilters.subject_id, warningFilters.threshold, policy]);
 
   async function loadData() {
     setLoading(true);
     setError("");
 
     try {
-      const [subjectRows, sessionRows, roomRows, scheduleRows, professorRows, taRows] = await Promise.all([
+      const [subjectRows, sessionRows, roomRows, scheduleRows, professorRows, taRows, termRows, groupRows, attendancePolicy] = await Promise.all([
         adminCollection("subjects").getFullList({ sort: "code" }),
         adminCollection("sessions").getFullList({ status: "Closed", sort: "-start_time" }),
         adminCollection("rooms").getFullList({ sort: "room_code" }),
         adminCollection("schedules").getFullList({ sort: "day_of_week,start_time" }),
         adminCollection("professors").getFullList({ sort: "name_en" }),
         adminCollection("teaching_assistants").getFullList({ sort: "name" }),
+        allOptions("academic_terms"),
+        adminCollection("groups").getFullList({ sort: "group_name" }),
+        getAttendancePolicy(),
       ]);
 
       setSubjects(subjectRows || []);
@@ -181,6 +195,12 @@ export default function AdminReports() {
       setSchedules(scheduleRows || []);
       setProfessors(professorRows || []);
       setTAs(taRows || []);
+      setTerms(termRows);
+      setGroups(groupRows);
+      setPolicy(attendancePolicy);
+      if (!searchParams.has("warning_threshold")) {
+        setWarningFilters((previous) => ({ ...previous, threshold: String(attendancePolicy.warning) }));
+      }
     } catch (loadError) {
       console.error(loadError);
       setError("Failed to load report data.");
@@ -188,6 +208,26 @@ export default function AdminReports() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    if (studentSearch.trim().length < 2) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      academicRecords("students", { search: studentSearch, perPage: 20 }).then((result) => {
+        if (active) setStudentOptions(result.items);
+      }).catch((issue) => { if (active) setError(issue.message); });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [studentSearch]);
+
+  useEffect(() => {
+    if (!catalogFilters.student) return;
+    let active = true;
+    getAdminStudentSessionIds(catalogFilters.student).then((ids) => {
+      if (active) setStudentSessions(new Set(ids));
+    }).catch((issue) => { if (active) setError(issue.message); });
+    return () => { active = false; };
+  }, [catalogFilters.student]);
 
   const sessionRows = useMemo(() => {
     return sessions.map((session) => {
@@ -214,6 +254,10 @@ export default function AdminReports() {
         date_only: hasDate ? cairoDate.format(date) : "",
         level: normalizeLevel(subject?.level || schedule?.level),
         subject_id: subject?.id || schedule?.subject_id || "",
+        group_id: schedule?.group_id || "",
+        term: String(schedule?.academic_year || "") + "/" + String(schedule?.semester || ""),
+        professor_id: session.professor_id || schedule?.professor_id,
+        ta_id: session.ta_id || schedule?.ta_id,
         subject_code: subject?.code || subject?.subject_code || "-",
         subject_name: subject?.name_en || subject?.name_ar || "-",
         instructor: ta
@@ -236,6 +280,10 @@ export default function AdminReports() {
     return sessionRows.filter((row) => {
       if (sessionFilters.level && row.level !== sessionFilters.level) return false;
       if (sessionFilters.subject_id && row.subject_id !== sessionFilters.subject_id) return false;
+      if (catalogFilters.term && row.term !== catalogFilters.term) return false;
+      if (catalogFilters.group && row.group_id !== catalogFilters.group) return false;
+      if (catalogFilters.instructor && ![row.professor_id, row.ta_id].includes(catalogFilters.instructor)) return false;
+      if (catalogFilters.student && !studentSessions?.has(row.id)) return false;
 
       if (!sessionDateError && sessionFilters.date_from && row.date_only < sessionFilters.date_from) return false;
       if (!sessionDateError && sessionFilters.date_to && row.date_only > sessionFilters.date_to) return false;
@@ -247,7 +295,7 @@ export default function AdminReports() {
 
       return true;
     });
-  }, [sessionRows, sessionFilters, sessionDateError]);
+  }, [sessionRows, sessionFilters, sessionDateError, catalogFilters, studentSessions]);
 
   async function loadWarnings() {
     setWarningsLoading(true);
@@ -306,13 +354,13 @@ export default function AdminReports() {
         }
       }
 
-      const threshold = Number(warningFilters.threshold || 75);
+      const threshold = Number(warningFilters.threshold || policy.warning);
       const rows = Object.values(byStudentSubject)
         .filter((row) => row.attended * 100 < threshold * row.total)
         .map((row) => {
           const attendancePct = row.total > 0 ? (row.attended / row.total) * 100 : 0;
           const absencePct = row.total > 0 ? (row.absent / row.total) * 100 : 0;
-          const warningLevel = warningFromAttendancePct(attendancePct);
+          const warningLevel = warningFromAttendancePct(attendancePct, policy);
 
           return {
             student_id: row.student_id,
@@ -451,7 +499,7 @@ export default function AdminReports() {
     setWarningFilters({
       level: "",
       subject_id: "",
-      threshold: "75",
+      threshold: String(policy.warning),
     });
   }
 
@@ -495,6 +543,37 @@ export default function AdminReports() {
       {activeTab === "sessions" && (
         <section className="space-y-4">
           <ErrorBanner message={sessionDateError} />
+          <div className="grid gap-3 md:grid-cols-4">
+            {[
+              ["term", "Academic term", terms.map((term) => ({ id: term.academic_year + "/" + term.semester,
+                name: term.academic_year + " · " + term.semester }))],
+              ["group", "Group", groups.map((group) => ({ id: group.id,
+                name: group.group_name + " · " + (subjectById[group.subject_id]?.code || "Legacy") }))],
+              ["instructor", "Instructor", [...professors, ...tas].map((person) => ({ id: person.id,
+                name: person.name_en || person.name || person.email }))],
+            ].map(([key, label, options]) => <label key={key} className="space-y-1">
+              <span>{label}</span>
+              <select className="w-full rounded border border-[var(--color-border)] bg-[var(--color-surface-1)] p-2"
+                value={catalogFilters[key]} onChange={(event) => setCatalogFilters((prev) => ({ ...prev, [key]: event.target.value }))}>
+                <option value="">All</option>
+                {options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+              </select>
+            </label>)}
+            <div className="space-y-1">
+              <label>Find student<input className="w-full rounded border border-[var(--color-border)] bg-[var(--color-surface-1)] p-2"
+                value={studentSearch} onChange={(event) => {
+                  setStudentSearch(event.target.value); setStudentOptions([]); setStudentSessions(null);
+                  setCatalogFilters((prev) => ({ ...prev, student: "" }));
+                }} /></label>
+              {studentOptions.length > 0 && <select aria-label="Select student" className="w-full rounded border border-[var(--color-border)] p-2"
+                value={catalogFilters.student} onChange={(event) => {
+                  setStudentSessions(null); setCatalogFilters((prev) => ({ ...prev, student: event.target.value }));
+                }}>
+                <option value="">All students</option>
+                {studentOptions.map((person) => <option key={person.id} value={person.id}>{person.name_en || person.name_ar} · {person.student_id_number}</option>)}
+              </select>}
+            </div>
+          </div>
 
           <div className="grid md:grid-cols-5 gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-1)] p-4">
             <label className="space-y-1">
@@ -714,9 +793,8 @@ export default function AdminReports() {
                 aria-label="Filter warning reports by threshold"
                 className="w-full px-3 py-2 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-sm"
               >
-                <option value="75">Attendance below 75%</option>
-                <option value="60">Attendance below 60%</option>
-                <option value="50">Attendance below 50%</option>
+                {[policy.warning, policy.danger, policy.critical].map((value) =>
+                  <option value={value} key={value}>Attendance below {value}%</option>)}
               </select>
             </label>
 

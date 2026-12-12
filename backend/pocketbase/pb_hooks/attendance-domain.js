@@ -142,8 +142,8 @@ function validId(value) {
     return typeof value === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(value);
 }
 
-function attendanceStatus(now, start) {
-    return now > start + 15 * minute ? "Late" : "Present";
+function attendanceStatus(now, start, lateMinutes = 15) {
+    return now > start + lateMinutes * minute ? "Late" : "Present";
 }
 
 function list(value) {

@@ -13,6 +13,7 @@ export default function AdminLayout() {
     { to: '/admin/rooms', icon: 'meeting_room', label: i('campusRooms') },
     { to: '/admin/terminals', icon: 'pin', label: i('campusTerminals') },
     { to: '/admin/users', icon: 'groups', label: i('campusUsers') },
+    { to: '/admin/academic', icon: 'school', label: lang === 'ar' ? 'الإدارة الأكاديمية' : 'Academic' },
     { to: '/admin/schedule', icon: 'calendar_month', label: i('campusSchedule') },
     { to: '/admin/reports', icon: 'analytics', label: i('campusReports') },
     { to: '/admin/settings', icon: 'settings', label: i('settings') },

@@ -26,25 +26,13 @@ const INSERTION_ORDER = [
     "attendance_records"
 ];
 
-const WIPE_ORDER = [
-    "attendance_records",
-    "sessions",
-    "schedules",
-    "students",
-    "groups",
-    "teaching_assistants",
-    "professors",
-    "subjects",
-    "rooms"
-];
-
 // Identify fields that cause cyclic dependencies and should be patched in Pass 2.
 const STRIP_FIELDS_PASS1 = {
-    professors: ["assigned_courses"],
+
     teaching_assistants: ["assigned_groups"],
     subjects: ["professor_id"],
     groups: ["students"],
-    students: ["registered_courses", "enrolled_subjects", "group_id"]
+    students: ["enrolled_subjects", "group_id"]
 };
 
 function prepareRecord(collection, record) {
@@ -90,16 +78,6 @@ async function createRecord(token, collection, record) {
         recordCopy.level = String(recordCopy.level);
     }
     
-    // Check if it already exists, if so delete
-    const deleteRes = await fetch(`${PB_URL}/api/collections/${collection}/records/${record.id}`, {
-        method: "DELETE",
-        headers: { "Authorization": `Bearer ${token}` }
-    });
-
-    if (!deleteRes.ok && deleteRes.status !== 404) {
-        console.warn(`  ⚠️ Could not delete existing ${collection} (${record.id}): ${await deleteRes.text()}`);
-    }
-    
     const res = await fetch(`${PB_URL}/api/collections/${collection}/records`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
@@ -111,42 +89,6 @@ async function createRecord(token, collection, record) {
         return false;
     }
     console.log(`  ✅ Created ${collection}: ${record.id}`);
-    return true;
-}
-
-async function wipeCollection(token, collection) {
-    let deleted = 0;
-
-    while (true) {
-        const listRes = await fetch(`${PB_URL}/api/collections/${collection}/records?page=1&perPage=500`, {
-            headers: { "Authorization": `Bearer ${token}` }
-        });
-
-        if (!listRes.ok) {
-            console.error(`  ❌ Failed to list ${collection} for wipe:`, await listRes.text());
-            return false;
-        }
-
-        const payload = await listRes.json();
-        const items = payload.items || [];
-        if (items.length === 0) break;
-
-        for (const item of items) {
-            const delRes = await fetch(`${PB_URL}/api/collections/${collection}/records/${item.id}`, {
-                method: "DELETE",
-                headers: { "Authorization": `Bearer ${token}` }
-            });
-
-            if (!delRes.ok) {
-                console.error(`  ❌ Failed to delete ${collection}/${item.id}:`, await delRes.text());
-                return false;
-            }
-
-            deleted += 1;
-        }
-    }
-
-    console.log(`  ✅ Cleared ${collection}: ${deleted} record(s)`);
     return true;
 }
 
@@ -184,11 +126,14 @@ async function seed() {
 
     let failures = 0;
 
-    console.log("--- PREP: WIPE EXISTING DATA ---");
-    for (const collection of WIPE_ORDER) {
-        console.log(`🧹 Clearing ${collection}...`);
-        const ok = await wipeCollection(token, collection);
-        if (!ok) failures++;
+    for (const collection of [...INSERTION_ORDER, "academic_terms", "subject_offerings", "enrollments",
+        "teaching_assignments", "portal_accounts"]) {
+        const response = await fetch(`${PB_URL}/api/collections/${collection}/records?perPage=1`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok || (await response.json()).totalItems) {
+            throw new Error("Seed requires an empty demo database. Found records or could not read " + collection);
+        }
     }
 
     console.log("\n--- PASS 1: CREATE RECORDS ---");
@@ -212,6 +157,7 @@ async function seed() {
         throw new Error(`${failures} seeding operation(s) failed`);
     }
 
+    await require("./seed-academic.js")(PB_URL, token, seedData);
     console.log("\n\n🎉 Seeding complete!");
 }
 

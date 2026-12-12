@@ -336,7 +336,7 @@ routerAdd("GET", "/api/custom/student/courses", (c) => {
         return c.json(404, { status: "error", code: "STUDENT_NOT_FOUND", message: "Student not found" });
     }
 
-    const registered = student.get("registered_courses");
+    const registered = require(__hooks + "/academic-model.js").subjectsForStudent($app, student);
     let courseIds = Array.isArray(registered) ? registered.filter(Boolean) : [];
 
     if (courseIds.length === 0) {
@@ -745,7 +745,7 @@ function portalV2ComputeDashboardFromSchedules(scheduleRows) {
 }
 
 function portalV2ExpandStudent(studentRecord) {
-    const subjectIds = studentRecord.get("enrolled_subjects") || studentRecord.get("registered_courses") || [];
+    const subjectIds = require(__hooks + "/academic-model.js").subjectsForStudent($app, studentRecord);
     const expandedSubjects = [];
     if (Array.isArray(subjectIds)) {
         for (const subjectId of subjectIds) {
@@ -1477,7 +1477,9 @@ routerAdd("GET", "/api/custom/student/dashboard-stats", (c) => {
         return c.json(404, { status: "error", code: "STUDENT_NOT_FOUND", message: "Student not found" });
     }
 
-    let enrolledSubjectIds = Array.from(new Set(domain.list(student.get("enrolled_subjects")).concat(domain.list(student.get("registered_courses")))));
+    const academic = require(__hooks + "/academic-model.js");
+    const policy = academic.policy($app);
+    let enrolledSubjectIds = academic.subjectsForStudent($app, student);
 
     const attendanceRows = $app.findRecordsByFilter(
         "attendance_records",
@@ -1532,10 +1534,7 @@ routerAdd("GET", "/api/custom/student/dashboard-stats", (c) => {
 
         const total = stats.present + stats.absent + stats.late;
         const pct = total > 0 ? Number((((stats.present + stats.late) / total) * 100).toFixed(2)) : 0;
-        let warningLevel = "critical";
-        if (!total || pct >= 75) warningLevel = "ok";
-        else if (pct >= 60) warningLevel = "warning";
-        else if (pct >= 50) warningLevel = "danger";
+        const warningLevel = academic.warningLevel(policy, pct, total);
 
         subjectsBreakdown.push({
             subject_id: subjectId,
@@ -1595,10 +1594,7 @@ routerAdd("GET", "/api/custom/student/dashboard-stats", (c) => {
         });
     }
 
-    let warningLevel = "critical";
-    if (!totalRecords || overallPct >= 75) warningLevel = "ok";
-    else if (overallPct >= 60) warningLevel = "warning";
-    else if (overallPct >= 50) warningLevel = "danger";
+    const warningLevel = academic.warningLevel(policy, overallPct, totalRecords);
 
     return c.json(200, {
         status: "ok",
@@ -1612,7 +1608,7 @@ routerAdd("GET", "/api/custom/student/dashboard-stats", (c) => {
             monthly_trend: monthlyTrend,
             warning_status: {
                 level: warningLevel,
-                threshold_pct: 75,
+                threshold_pct: policy.warning,
                 current_pct: overallPct
             },
             calendar_data: calendarData
@@ -1658,7 +1654,7 @@ routerAdd("GET", "/api/custom/admin/students", (c) => {
     const resolveSubjectCode = ((subject) => subject.getString("subject_code") || subject.getString("code"));
 
     const expandStudent = ((studentRecord) => {
-        const subjectIds = studentRecord.get("enrolled_subjects") || studentRecord.get("registered_courses") || [];
+        const subjectIds = require(__hooks + "/academic-model.js").subjectsForStudent($app, studentRecord);
         const expandedSubjects = [];
         if (Array.isArray(subjectIds)) {
             for (const subjectId of subjectIds) {
@@ -1721,10 +1717,10 @@ routerAdd("GET", "/api/custom/admin/students", (c) => {
         const studentGroupId = String(student.getString("group_id") || "");
         const groupMatch = !groupId || studentGroupId === groupId;
 
-        const subjectIds = student.get("enrolled_subjects") || student.get("registered_courses") || [];
+        const subjectIds = require(__hooks + "/academic-model.js").subjectsForStudent($app, student);
         const subjectMatch = !subjectId || (Array.isArray(subjectIds) && subjectIds.includes(subjectId));
 
-        const accountStatus = String(student.getString("status") || student.getString("enrollment_status") || "").toLowerCase();
+        const accountStatus = String(student.getString("enrollment_status") || "").toLowerCase();
         const statusMatch = !statusFilter || accountStatus === statusFilter;
 
         const haystack = [
@@ -1750,10 +1746,10 @@ routerAdd("GET", "/api/custom/admin/students", (c) => {
             student_id_number: student.getString("student_id_number") || student.getString("national_id"),
             level: student.getString("level") || student.getInt("level") || student.getInt("level_semester"),
             group_id: student.getString("group_id"),
-            status: student.getString("status") || student.getString("enrollment_status"),
+            status: student.getString("enrollment_status"),
             rfid_card_id: student.getString("rfid_card_id"),
             rfid_status: student.getString("rfid_status"),
-            absence_percentage: student.getFloat("absence_percentage") || student.getFloat("attendance_percentage"),
+            absence_percentage: require(__hooks + "/academic-model.js").absencePercentage($app, student.id),
             expand: expandStudent(student)
         };
     });
@@ -1780,7 +1776,7 @@ routerAdd("PATCH", "/api/custom/admin/student/{id}", (c) => {
     const resolveSubjectCode = ((subject) => subject.getString("subject_code") || subject.getString("code"));
 
     const expandStudent = ((studentRecord) => {
-        const subjectIds = studentRecord.get("enrolled_subjects") || studentRecord.get("registered_courses") || [];
+        const subjectIds = require(__hooks + "/academic-model.js").subjectsForStudent($app, studentRecord);
         const expandedSubjects = [];
         if (Array.isArray(subjectIds)) {
             for (const subjectId of subjectIds) {
@@ -1861,7 +1857,6 @@ routerAdd("PATCH", "/api/custom/admin/student/{id}", (c) => {
             }
         }
         student.set("enrolled_subjects", body.enrolled_subjects);
-        student.set("registered_courses", body.enrolled_subjects);
     }
 
     if (body.level !== undefined) student.set("level", String(body.level));
@@ -1911,7 +1906,7 @@ routerAdd("PATCH", "/api/custom/admin/student/{id}", (c) => {
             name_ar: student.getString("name_ar"),
             level: student.getString("level") || student.getInt("level") || student.getInt("level_semester"),
             group_id: student.getString("group_id"),
-            status: student.getString("status") || student.getString("enrollment_status"),
+            status: student.getString("enrollment_status"),
             rfid_card_id: student.getString("rfid_card_id"),
             rfid_status: student.getString("rfid_status"),
             expand: expandStudent(student)

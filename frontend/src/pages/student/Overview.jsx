@@ -134,6 +134,7 @@ export default function Overview() {
   }
 
   const overallPct = Number(dashboard?.overall_attendance_pct || 0);
+  const warningThreshold = dashboard?.warning_status?.threshold_pct ?? 75;
   const warningCount = Number(warningSnapshot?.warnings_count || 0);
   const warningLevel = dashboard?.warning_status?.level || warningSnapshot?.overall_status || 'ok';
   const subjectsBreakdown = Array.isArray(dashboard?.subjects_breakdown) ? dashboard.subjects_breakdown : [];
@@ -182,8 +183,8 @@ export default function Overview() {
           label="Overall Attendance"
           metric={`${overallPct.toFixed(1)}%`}
           icon={<span className="material-symbols-outlined text-[22px]">query_stats</span>}
-          trendDirection={overallPct >= 75 ? 'up' : 'down'}
-          trendDelta={Number((overallPct - 75).toFixed(1))}
+          trendDirection={overallPct >= warningThreshold ? 'up' : 'down'}
+          trendDelta={Number((overallPct - warningThreshold).toFixed(1))}
           delay={0}
         />
         <StatCard

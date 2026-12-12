@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { adminCollection } from "../../lib/adminCollection";
 import {
-  createAdminTA,
   deleteAdminTA,
   getAdminStudents,
   getAdminTAs,
@@ -59,6 +59,8 @@ export default function AdminUsers() {
     status: "",
     search: "",
   });
+  const [studentPage, setStudentPage] = useState(1);
+  const [studentPages, setStudentPages] = useState(1);
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
   const [professors, setProfessors] = useState([]);
@@ -91,7 +93,7 @@ export default function AdminUsers() {
 
   useEffect(() => {
     loadStudents();
-  }, [studentFilters.level, studentFilters.group_id, studentFilters.status, debouncedSearch]);
+  }, [studentFilters.level, studentFilters.group_id, studentFilters.status, debouncedSearch, studentPage]);
 
   async function loadLookups() {
     try {
@@ -116,10 +118,11 @@ export default function AdminUsers() {
         group_id: studentFilters.group_id || undefined,
         status: studentFilters.status || undefined,
         search: debouncedSearch || undefined,
-        page: 1,
-        per_page: 300,
+        page: studentPage,
+        per_page: 50,
       });
       setStudents(payload.items || []);
+      setStudentPages(payload.total_pages || 1);
     } catch (loadError) {
       console.error(loadError);
       setError(loadError.message || "Failed to load students.");
@@ -299,27 +302,6 @@ export default function AdminUsers() {
     setProfessorModal((prev) => ({ ...prev, saving: false }));
   }
 
-  function openCreateTAModal() {
-    setTAModal({
-      open: true,
-      mode: "create",
-      saving: false,
-      error: "",
-      form: {
-        id: "",
-        name: "",
-        name_ar: "",
-        email: "",
-        password: "",
-        employee_id: "",
-        department: "",
-        assigned_subjects: [],
-        assigned_groups: [],
-        status: "active",
-      },
-    });
-  }
-
   function openEditTAModal(ta) {
     setTAModal({
       open: true,
@@ -331,7 +313,6 @@ export default function AdminUsers() {
         name: ta.name || "",
         name_ar: ta.name_ar || "",
         email: ta.email || "",
-        password: "",
         employee_id: ta.employee_id || "",
         department: ta.department || "",
         assigned_subjects: Array.isArray(ta.assigned_subjects) ? ta.assigned_subjects : [],
@@ -351,11 +332,6 @@ export default function AdminUsers() {
     const form = taModal.form;
     if (!form.name.trim() || !form.email.trim()) {
       setTAModal((prev) => ({ ...prev, error: "Name and email are required." }));
-      return;
-    }
-
-    if (taModal.mode === "create" && !form.password) {
-      setTAModal((prev) => ({ ...prev, error: "Password is required when creating a TA." }));
       return;
     }
 
@@ -379,15 +355,8 @@ export default function AdminUsers() {
         status: form.status,
       };
 
-      if (form.password) payload.password = form.password;
-
-      if (taModal.mode === "create") {
-        await createAdminTA(payload);
-        setMessage("Teaching assistant created successfully.");
-      } else {
-        await updateAdminTA(form.id, payload);
-        setMessage("Teaching assistant updated successfully.");
-      }
+      await updateAdminTA(form.id, payload);
+      setMessage("Teaching assistant updated successfully.");
 
       closeTAModal();
       await loadTAs();
@@ -433,9 +402,13 @@ export default function AdminUsers() {
           <h2 className="text-[var(--text-3xl)] font-bold text-[var(--color-text-primary)]">User Management</h2>
           <p className="mt-1 text-[var(--text-base)] text-[var(--color-text-secondary)]">Manage students, professors, and teaching assistants.</p>
         </div>
-        {activeTab === "students" && (
-          <Button leftIcon={<Icon name="face" />} onClick={() => setFaceEnrollmentOpen(true)}>Register face</Button>
-        )}
+        <div className="flex flex-wrap gap-3">
+          <Link className="self-center underline" to={"/admin/academic?view=" + (activeTab === "tas" ? "teaching_assistants" : activeTab)}>
+            Manage profiles and logins
+          </Link>
+          {activeTab === "students" && <Button leftIcon={<Icon name="face" />}
+            onClick={() => setFaceEnrollmentOpen(true)}>Register face</Button>}
+        </div>
       </div>
 
       {faceEnrollmentOpen && (
@@ -459,7 +432,7 @@ export default function AdminUsers() {
           <button
             key={tab.key}
             type="button"
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => { setActiveTab(tab.key); setStudentPage(1); }}
             aria-label={`Switch to ${tab.label}`}
             className={`px-4 py-2 rounded text-xs font-mono uppercase tracking-wider border transition ${
               activeTab === tab.key
@@ -479,7 +452,7 @@ export default function AdminUsers() {
               <span className="text-[11px] text-[var(--color-text-secondary)] font-mono uppercase tracking-widest">Level</span>
               <select
                 value={studentFilters.level}
-                onChange={(event) => setStudentFilters((prev) => ({ ...prev, level: event.target.value }))}
+                onChange={(event) => { setStudentPage(1); setStudentFilters((prev) => ({ ...prev, level: event.target.value })); }}
                 aria-label="Filter students by level"
                 className="w-full px-3 py-2 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-sm"
               >
@@ -494,7 +467,7 @@ export default function AdminUsers() {
               <span className="text-[11px] text-[var(--color-text-secondary)] font-mono uppercase tracking-widest">Group</span>
               <select
                 value={studentFilters.group_id}
-                onChange={(event) => setStudentFilters((prev) => ({ ...prev, group_id: event.target.value }))}
+                onChange={(event) => { setStudentPage(1); setStudentFilters((prev) => ({ ...prev, group_id: event.target.value })); }}
                 aria-label="Filter students by group"
                 className="w-full px-3 py-2 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-sm"
               >
@@ -511,7 +484,7 @@ export default function AdminUsers() {
               <span className="text-[11px] text-[var(--color-text-secondary)] font-mono uppercase tracking-widest">Status</span>
               <select
                 value={studentFilters.status}
-                onChange={(event) => setStudentFilters((prev) => ({ ...prev, status: event.target.value }))}
+                onChange={(event) => { setStudentPage(1); setStudentFilters((prev) => ({ ...prev, status: event.target.value })); }}
                 aria-label="Filter students by status"
                 className="w-full px-3 py-2 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-sm"
               >
@@ -528,7 +501,7 @@ export default function AdminUsers() {
               <span className="text-[11px] text-[var(--color-text-secondary)] font-mono uppercase tracking-widest">Search</span>
               <input
                 value={studentFilters.search}
-                onChange={(event) => setStudentFilters((prev) => ({ ...prev, search: event.target.value }))}
+                onChange={(event) => { setStudentPage(1); setStudentFilters((prev) => ({ ...prev, search: event.target.value })); }}
                 placeholder="Name, ID, email"
                 aria-label="Search students"
                 className="w-full px-3 py-2 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-sm"
@@ -538,14 +511,15 @@ export default function AdminUsers() {
             <div className="md:col-span-4">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  setStudentPage(1);
                   setStudentFilters({
                     level: "",
                     group_id: "",
                     status: "",
                     search: "",
-                  })
-                }
+                  });
+                }}
                 aria-label="Reset student filters"
                 className="px-3 py-2 rounded border border-[var(--color-border)] bg-[var(--color-surface-2)] text-xs font-mono uppercase tracking-wider hover:bg-[var(--color-surface-3)]"
               >
@@ -611,6 +585,11 @@ export default function AdminUsers() {
                 </table>
               </div>
             )}
+          </div>
+          <div className="flex items-center gap-3">
+            <Button size="sm" variant="secondary" disabled={studentPage <= 1} onClick={() => setStudentPage((page) => page - 1)}>Previous</Button>
+            <span>Page {studentPage} of {studentPages}</span>
+            <Button size="sm" variant="secondary" disabled={studentPage >= studentPages} onClick={() => setStudentPage((page) => page + 1)}>Next</Button>
           </div>
         </section>
       )}
@@ -678,16 +657,6 @@ export default function AdminUsers() {
 
       {activeTab === "tas" && (
         <section className="space-y-4">
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={openCreateTAModal}
-              aria-label="Create teaching assistant"
-              className="px-4 py-2 rounded bg-[var(--role-primary)] text-white text-xs font-mono uppercase tracking-wider hover:bg-[var(--role-primary-strong)]"
-            >
-              Add TA
-            </button>
-          </div>
 
           <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-1)] overflow-hidden">
             <div className="px-5 py-4 border-b border-[var(--color-border)] text-xs font-mono uppercase tracking-widest text-[var(--color-text-secondary)]">
@@ -1076,7 +1045,7 @@ export default function AdminUsers() {
           <div className="max-w-3xl mx-auto mt-10 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-1)] shadow-2xl">
             <div className="px-5 py-4 border-b border-[var(--color-border)] flex items-center justify-between">
               <h3 className="text-base font-semibold text-[var(--color-text-primary)]">
-                {taModal.mode === "create" ? "Create Teaching Assistant" : "Edit Teaching Assistant"}
+                Edit Teaching Assistant
               </h3>
               <button onClick={closeTAModal} className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]">Close</button>
             </div>
@@ -1124,22 +1093,7 @@ export default function AdminUsers() {
                 />
               </label>
 
-              <label className="space-y-1">
-                <span className="text-xs text-[var(--color-text-secondary)]">Password {taModal.mode === "edit" ? "(optional)" : ""}</span>
-                <input
-                  type="password"
-                  value={taModal.form.password}
-                  onChange={(event) =>
-                    setTAModal((prev) => ({
-                      ...prev,
-                      form: { ...prev.form, password: event.target.value },
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-sm"
-                />
-              </label>
-
-              <label className="space-y-1">
+<label className="space-y-1">
                 <span className="text-xs text-[var(--color-text-secondary)]">Employee ID</span>
                 <input
                   value={taModal.form.employee_id}
@@ -1240,7 +1194,7 @@ export default function AdminUsers() {
                 disabled={taModal.saving}
                 className="px-4 py-2 rounded bg-[var(--role-primary)] text-white text-sm font-medium disabled:opacity-60"
               >
-                {taModal.saving ? "Saving..." : taModal.mode === "create" ? "Create TA" : "Save TA"}
+                {taModal.saving ? "Saving..." : "Save TA"}
               </button>
             </div>
           </div>

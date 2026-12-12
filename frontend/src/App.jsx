@@ -27,6 +27,7 @@ import StudentProfile from './pages/student/Profile';
 
 import AdminLayout from './pages/admin/AdminLayout';
 import AdminTerminals from './pages/admin/Terminals';
+import AdminAcademic from './pages/admin/Academic';
 import AdminOverview from './pages/admin/Overview';
 import AdminSchedule from './pages/admin/Schedule';
 import AdminRooms from './pages/admin/Rooms';
@@ -103,6 +104,7 @@ export default function App() {
 
           {/* Admin Routes */}
           <Route path="/admin" element={<ProtectedRoute allowedRole="admin"><AdminLayout /></ProtectedRoute>}>
+            <Route path="academic" element={<AdminAcademic />} />
             <Route index element={<AdminOverview />} />
             <Route path="rooms" element={<AdminRooms />} />
             <Route path="terminals" element={<AdminTerminals />} />
