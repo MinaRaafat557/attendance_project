@@ -1,6 +1,7 @@
 import ctypes
 import os
 from camera_source import camera_settings
+from contextlib import ExitStack
 from ctypes import wintypes
 from collections import deque
 from queue import Empty, SimpleQueue
@@ -283,23 +284,37 @@ class CameraApp:
         if not token:
             self.set_status("Enter the token assigned to this room’s camera.", error=True)
             return
+        self.pin.set("")
         self.set_status("Connecting to the room…")
         self.start("attendance", self.run_recognition, action, token, pin)
 
     def run_recognition(self, action, token, pin):
         api = state = None
-        if action != "preview":
-            api = CameraSession(BACKEND, device_token=token)
-            state = active_session(api, start_pin=(lambda: pin) if pin and action == "class" else None,
-                                   wait_once=(lambda: self.stop_requested.wait(1)) if action == "wait" else None,
-                                   report=lambda value: self.messages.put(("status", value)))
-            if state is None:
+        with ExitStack() as stack:
+            capture = None
+
+            def check_camera():
+                nonlocal capture
+                import cv2
+                capture = stack.enter_context(open_camera(cv2, 0))
+                read_frame(cv2, capture)
+                if self.stop_requested.is_set():
+                    raise RuntimeError("Camera start canceled.")
+
+            if action != "preview":
+                api = CameraSession(BACKEND, device_token=token)
+                state = active_session(api, start_pin=(lambda: pin) if pin and action == "class" else None,
+                                       check_camera=check_camera,
+                                       wait_once=(lambda: self.stop_requested.wait(1)) if action == "wait" else None,
+                                       report=lambda value: self.messages.put(("status", value)))
+                if state is None:
+                    return
+            recognition = RecognitionCapture(api, state)
+            cv = recognition.vision.cv
+            if self.stop_requested.is_set():
                 return
-        recognition = RecognitionCapture(api, state)
-        cv = recognition.vision.cv
-        if self.stop_requested.is_set():
-            return
-        with open_camera(cv, 0) as capture:
+            if capture is None:
+                capture = stack.enter_context(open_camera(cv, 0))
             first_frame = read_frame(cv, capture)
             self.messages.put(("camera", "Preview live" if api is None else "Recording attendance"))
             self.messages.put(("status", "Align your face with the camera." if api is None else "Recognized students are checked in to this class."))

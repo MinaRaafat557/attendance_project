@@ -62,7 +62,7 @@ constexpr char Keys[4][4] = {
 };
 
 constexpr uint32_t ReconnectMs = 10000;
-constexpr uint32_t SyncMs = 30000;
+constexpr uint32_t SyncMs = 4000;
 constexpr uint32_t PinTimeoutMs = 60000;
 constexpr uint32_t StandbyMs = 300000;
 constexpr uint32_t DuplicateTapMs = 1500;
@@ -133,6 +133,8 @@ bool readyBeepPlayed = false;
 bool connectedLastLoop = false;
 bool timeStarted = false;
 bool busy = false;
+Action pendingAction = Action::Sync;
+bool submitAfterSync = false;
 bool haveRoomState = false;
 bool syncSoon = true;
 bool confirmClose = false;
@@ -416,6 +418,7 @@ bool send(Action action, const char* uid = "") {
   if (isWrite(action)) newOperationId(request.operationId);
   if (xQueueSend(requestQueue, &request, 0) != pdTRUE) return false;
   busy = true;
+  pendingAction = action;
   if (action == Action::Sync || action == Action::Stats) {
     lastSync = millis();
     syncSoon = false;
@@ -427,11 +430,12 @@ bool send(Action action, const char* uid = "") {
 void clearPin() {
   memset(pin, 0, sizeof(pin));
   pinLength = 0;
+  submitAfterSync = false;
 }
 
 void setRoomState(const Reply& reply) {
   haveRoomState = true;
-  if (!reply.active || strcmp(sessionId, reply.sessionId) != 0) {
+  if (strcmp(sessionId, reply.sessionId) != 0) {
     confirmClose = false;
     clearPin();
     lastUid[0] = '\0';
@@ -451,6 +455,8 @@ const char* rejectionMessage(const char* error) {
   if (!strcmp(error, "SESSION_CLOSED")) return "Session closed";
   if (!strcmp(error, "RATE_LIMITED")) return "Wait and retry";
   if (!strcmp(error, "DEVICE_UNAUTHORIZED")) return "Check device key";
+  if (!strcmp(error, "ATTENDANCE_UNAVAILABLE")) return "Backend offline";
+  if (!strcmp(error, "NOT_FOUND")) return "Check API path";
   return "Request declined";
 }
 
@@ -460,10 +466,19 @@ void showCounts(int present, int total, uint32_t now) {
   showNotice("Present / Total", counts, now);
 }
 
+void submitPin(uint32_t now) {
+  if (send(confirmClose ? Action::Close : Action::Start)) {
+    clearPin();
+  } else {
+    showNotice("Cannot send PIN", "Check Wi-Fi", now);
+  }
+}
+
 void receiveReply(uint32_t now) {
   Reply reply{};
   if (xQueueReceive(replyQueue, &reply, 0) != pdTRUE) return;
   busy = false;
+  if (reply.action == Action::Sync || reply.action == Action::Stats) lastSync = now;
   if (reply.result == Result::Ok) {
     if (reply.action == Action::CheckIn) {
       showNotice(reply.message[0] ? reply.message : "Card recorded", "Attendance saved", now);
@@ -489,6 +504,11 @@ void receiveReply(uint32_t now) {
         else showNotice("No active class", "Enter PIN + #", now);
         break;
       case Action::Sync:
+        if (submitAfterSync) {
+          submitAfterSync = false;
+          submitPin(now);
+        }
+        break;
       case Action::CheckIn:
         break;
     }
@@ -497,6 +517,7 @@ void receiveReply(uint32_t now) {
 
   if (reply.action == Action::Sync || reply.action == Action::Stats) {
     haveRoomState = false;
+    submitAfterSync = false;
   }
   if (!strcmp(reply.error, "ALREADY_RECORDED")) {
     showNotice("Already recorded", "One entry saved", now);
@@ -508,8 +529,11 @@ void receiveReply(uint32_t now) {
       haveRoomState = false;
       syncSoon = true;
       confirmClose = false;
+      clearPin();
     }
-    showNotice(rejectionMessage(reply.error), "Check and retry", now);
+    showNotice(rejectionMessage(reply.error),
+               reply.action == Action::Close && !strcmp(reply.error, "BAD_PIN")
+                 ? "Use opener PIN" : "Check and retry", now);
   } else {
     if (reply.action == Action::Start || reply.action == Action::Close) {
       haveRoomState = false;
@@ -532,6 +556,11 @@ void serviceConnection(uint32_t now) {
       timeStarted = true;
     }
   }
+  if (!connected && connectedLastLoop) {
+    haveRoomState = false;
+    confirmClose = false;
+    clearPin();
+  }
   if (!connected && elapsed(now, lastReconnect, ReconnectMs)) {
     WiFi.reconnect();
     lastReconnect = now;
@@ -540,7 +569,7 @@ void serviceConnection(uint32_t now) {
 }
 
 void handleKey(char key, uint32_t now) {
-  if (!key || busy) return;
+  if (!key || (busy && pendingAction != Action::Sync)) return;
   lastInteraction = now;
   noticeVisible = false;
 
@@ -549,13 +578,14 @@ void handleKey(char key, uint32_t now) {
     clearPin();
     return;
   }
+  if (!haveRoomState || submitAfterSync) return;
   if (key == '*' && hasSession() && !confirmClose) {
     if (!send(Action::Stats)) showNotice("Stats unavailable", "Check Wi-Fi", now);
     return;
   }
-  if (!haveRoomState) return;
   if (hasSession() && !confirmClose) {
     if (key == '#') confirmClose = true;
+    else if (key >= '0' && key <= '9') showNotice("Session active", "Press # to close", now);
     return;
   }
   if (key >= '0' && key <= '9' && pinLength < sizeof(pin) - 1) {
@@ -568,12 +598,9 @@ void handleKey(char key, uint32_t now) {
   } else if (key == '#') {
     if (pinLength < 4) {
       showNotice("PIN needs 4-8", "digits", now);
-    } else {
-      if (!send(confirmClose ? Action::Close : Action::Start)) {
-        showNotice("Cannot send PIN", "Check Wi-Fi", now);
-      }
-      clearPin();
-    }
+    } else if (busy) {
+      submitAfterSync = true;
+    } else submitPin(now);
   }
 }
 
@@ -607,8 +634,8 @@ void render(uint32_t now) {
     draw("Wi-Fi offline", "Reconnecting...");
   } else if (!clockReady()) {
     draw("Setting clock", "Waiting for NTP");
-  } else if (busy || !haveRoomState) {
-    draw(busy ? "Contacting API" : "Room not synced", "Please wait");
+  } else if (submitAfterSync || (busy && pendingAction != Action::Sync) || !haveRoomState) {
+    draw(!haveRoomState ? "Room not synced" : "Contacting API", "Please wait");
   } else if (elapsed(now, lastInteraction, StandbyMs)) {
     draw(hasSession() ? "Session standby" : "Terminal idle",
          hasSession() ? "Tap card to wake" : "Enter PIN + #");
@@ -617,7 +644,7 @@ void render(uint32_t now) {
     memset(mask, '*', pinLength);
     draw(confirmClose ? "Close PIN + #" : "Start PIN + #", mask);
   } else if (hasSession()) {
-    draw(course[0] ? course : "Session active", "Tap card *Stats");
+    draw(course[0] ? course : "Session active", "Tap card #Close");
   } else {
     draw("System ready", "Enter PIN + #");
   }
@@ -682,7 +709,7 @@ void loop() {
   }
   handleKey(readKey(now), now);
   handleCard(now);
-  if (!busy && (syncSoon || elapsed(now, lastSync, SyncMs)) && !pinLength && !confirmClose) {
+  if (!busy && (syncSoon || elapsed(now, lastSync, SyncMs))) {
     send(Action::Sync);
   }
   render(now);

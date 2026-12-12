@@ -38,18 +38,22 @@ Keep the SPI data lines, I²C lines and module power connections from the main w
 
 ### Two-board camera diagram wiring
 
-For the terminal with three LEDs shown alongside the OV7670 camera, set `ATTENDANCE_DIAGRAM_WIRING` in `terminal_config.h`.
+For the Type-C attendance board with three LEDs shown alongside the OV7670 camera, use the primary sketch with `ATTENDANCE_DIAGRAM_WIRING` in `terminal_config.h`. The Windows bench setup below enables this profile automatically. Use the ESP32-WROOM-32 pin labels to identify each connection.
 
 | Module | Signal | ESP32 connection |
 | --- | --- | --- |
 | RC522 | SCK, MISO, MOSI, SDA/SS | GPIO2, GPIO34, GPIO0, GPIO15 |
 | RC522 | RST, power | Tie RST to 3.3 V. Power the module at 3.3 V. |
-| LCD backpack | SDA, SCL | GPIO21 and GPIO22 through a level shifter for a 5 V backpack. |
-| Keypad | R1–R4, C1–C4 | GPIO13, GPIO14, GPIO25, GPIO26 for the rows. GPIO27, GPIO32, GPIO33, GPIO23 for the columns. |
-| LEDs | Green, red, yellow | GPIO5, GPIO19, GPIO4, each through its own 330 Ω series resistor. |
-| Buzzer | Active-high control | GPIO18 through a low-side transistor or suitable driver. |
+| LCD backpack | SDA, SCL | GPIO21 and GPIO22 on the 3.3 V side of a bidirectional I²C level shifter. Power a 5 V backpack on the 5 V side and keep the two sides' pull-ups on their respective supply rails. |
+| Keypad | R1–R4, C1–C4 | GPIO13, GPIO14, GPIO25, GPIO26 for rows. GPIO27, GPIO32, GPIO33, GPIO23 for columns. The firmware enables the internal row pull-ups. Verify the keypad's connector order before wiring. |
+| LEDs | Green, red, yellow | GPIO5, GPIO19, GPIO4, each through its own 330 Ω series resistor. Connect each cathode to GND. |
+| Buzzer | Active-high control | GPIO18 drives a 3.3 V-compatible low-side transistor or driver module. Power the buzzer at its rated voltage. Fit a flyback diode across a bare electromagnetic buzzer. |
 
-Connect all grounds. GPIO0 and GPIO2 affect upload mode. If the port connects but the upload cannot enter download mode, check those lines and power down before temporarily disconnecting the reader. The camera pilot uses Wi-Fi and the room session, so UART wiring between the boards is optional for this setup.
+The diagram omits the LCD level shifter and shows the buzzer connected directly. Add both the shifter and buzzer driver before powering the assembly. The diagram's current values are estimates. Check the actual modules and their supply ratings. [Espressif ESP32 datasheet](https://documentation.espressif.com/esp32_datasheet_en.pdf) · [TI PCF8574 datasheet](https://www.ti.com/lit/ds/symlink/pcf8574.pdf)
+
+Power each ESP32 through its own USB input and connect the grounds. Leave the boards' 5 V rails separate. The camera pilot uses Wi-Fi and PocketBase for coordination, so leave the diagram's UART crossover disconnected for this workflow. On the attendance board, the RC522 uses GPIO0, GPIO2 and GPIO15, and the green LED uses GPIO5. These pins are sampled at reset. If the board cannot boot or enter download mode, power it down and disconnect the RC522 before retrying. [ESP32 boot mode selection](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html)
+
+The [OV7670 sketch](../ESP32_CAM/ESP32_CAM.ino) uses the diagram's video signal mapping. The camera's RESET and PWDN are wired directly on the module side as shown, with RESET at 3.3 V and PWDN at GND. Confirm the module's actual labels, including whether it prints RESET as RET. Fill the camera sketch's local Wi-Fi settings before flashing and keep those values out of Git.
 
 #### Test with the local portal on Windows
 
@@ -90,11 +94,11 @@ arduino-cli compile --upload --port COMx --fqbn esp32:esp32:esp32doit-devkit-v1 
 | Digits, then `#` | Start the scheduled room session with a 4–8 digit masked instructor PIN. |
 | RFID tap | Send the UID to the server. The terminal displays success only after the server confirms the result. A duplicate displays “Already recorded”. |
 | `*` while a session is open | Show the server’s present and total counts. During PIN entry, `*` deletes the last digit. |
-| `#` during a session | Enter close mode, enter the instructor PIN, and press `#` again. |
+| `#` during a session | Enter close mode, enter the current PIN of the instructor who opened the class, and press `#` again. |
 | `C` / `D` | Cancel PIN entry / clear its digits. |
 | Five minutes of inactivity | Put the display into standby. The backend still owns the session, and a card tap wakes an open room. |
 
-The UI stays responsive during network requests. The terminal reconnects to Wi-Fi, checks the room state at startup and periodically, and retries uncertain writes up to three times with the same request identifier. It keeps no persistent queue of accepted taps while offline. A connection error asks the student to tap again. After a restart, the terminal restores the authoritative room session from the server.
+Use [the primary attendance terminal sketch](attendance_terminal/attendance_terminal.ino) for this workflow. The standalone RFID sketch is for the alternative bench setup in the hardware handoff. The primary terminal polls PocketBase every four seconds on a healthy connection. PIN digits survive a background sync when the room state stays the same. If the class changes while you type, enter the PIN again for the new state. The terminal retries uncertain writes with the same request identifier and restores the room state after a restart.
 
 ## Device API
 
@@ -117,6 +121,7 @@ Return JSON with `status: "error"` and a stable `code` on rejected requests. Use
 
 - Confirm the RC522 can read the test cards, each keypad key maps correctly, and both LEDs and the buzzer work. If the LCD is blank, verify its address, contrast, supply and level shifter.
 - On a staging room, try a valid and invalid PIN, valid and rejected student taps, a repeated card and close confirmation. Compare the record count on the server after every case.
+- Enter a PIN beginning with zero while the room status is syncing, then press `#`. Open a class from the camera app and verify the terminal shows it within five seconds on the local network. Close it with `#`, the opener's PIN, and `#`, and verify camera attendance stops.
 - Disconnect Wi-Fi during a tap. Confirm the terminal never reports success without a server response. Restore Wi-Fi, repeat the tap and verify a single record. Power-cycle an open room and confirm the session is recovered.
 - Test a revoked device token, an offline NTP server, a clock with the wrong time, a TLS certificate outside the configured chain and a stale session. The terminal should fail closed and recover when the prerequisites are restored.
 - Use the [production plan](../docs/production-readiness.txt) for room commissioning and launch acceptance.

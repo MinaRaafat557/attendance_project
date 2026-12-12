@@ -25,13 +25,13 @@
 
 // ==================== EDIT SETTINGS HERE ====================
 namespace TerminalConfig {
-constexpr char WifiSsid[] = "tedata";
-constexpr char WifiPassword[] = "*12345678*";
+constexpr char WifiSsid[] = "";
+constexpr char WifiPassword[] = "";
 // Read the laptop URL from the gateway window, NOT the camera IP.
-constexpr char ApiOrigin[] = "http://192.168.1.4:3001";
-constexpr char DeviceToken[] = "dev_8rJ6V1S9an6bo99NShjwCZiROXz5EsTw9Moi84Pgz89yoBDQPCi9LatSAdHglg0z";
-constexpr bool AllowLocalHttp = true; // trusted isolated test LAN ONLY; false for HTTPS deployment
-constexpr bool HardwareTestOnly = false; // STEP 1: leave true. STEP 2: set false after configuring network/token.
+constexpr char ApiOrigin[] = "https://attendance.example.edu";
+constexpr char DeviceToken[] = "";
+constexpr bool AllowLocalHttp = false; // trusted isolated test LAN ONLY; false for HTTPS deployment
+constexpr bool HardwareTestOnly = true; // STEP 1: leave true. STEP 2: set false after configuring network/token.
 constexpr char RootCaPem[] = ""; // production HTTPS CA certificate
 constexpr char NtpServer[] = "pool.ntp.org";
 constexpr unsigned char LcdAddress = 0x27;

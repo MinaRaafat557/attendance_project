@@ -10,12 +10,12 @@ from threading import Condition, Event, Thread
 import re
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from getpass import getpass
 
 from models import MODELS, SFACE, YUNET, get_model
 from recognition_labels import RecognitionLabels, display_details
-from session_api import CameraSession
+from session_api import CameraApiError, CameraSession
 from templates import load_templates, save_templates
 
 
@@ -482,6 +482,7 @@ class RecognitionCapture:
         self.face_count = 0
         self.last_roster_check = time.monotonic()
         self.last_processed = None
+        self.awaiting_room = False
 
     def preview(self, frame, size=None):
         now = time.monotonic()
@@ -509,6 +510,20 @@ class RecognitionCapture:
     def record_matches(self, report):
         if self.api is None:
             return True
+        try:
+            return self.sync_attendance(report)
+        except CameraApiError as error:
+            if error.code == "SESSION_CLOSED":
+                return False
+            if not error.retryable:
+                raise
+            if not self.awaiting_room:
+                report("PocketBase unavailable. Waiting to confirm the room session.")
+            self.awaiting_room = True
+            self.last_roster_check = time.monotonic()
+            return True
+
+    def sync_attendance(self, report):
         if time.monotonic() - self.last_roster_check >= 3:
             state = self.api.roster()
             if state.get("session_id") != self.session_id:
@@ -516,6 +531,11 @@ class RecognitionCapture:
             self.submitted.update(state["marked_student_ids"])
             self.profiles.update((student["id"], display_details(student)) for student in state.get("face_students", []))
             self.last_roster_check = time.monotonic()
+            if self.awaiting_room:
+                self.awaiting_room = False
+                report("Room session confirmed. Recording attendance again.")
+        if self.awaiting_room:
+            return True
         pending = sorted(self.confirmed - self.submitted)[:50]
         if pending:
             result = self.api.request("face-attendance", {"session_id": self.session_id, "student_ids": pending})
@@ -553,7 +573,7 @@ def enroll(index, origin):
     print(f"Face registered for {student['name']}.", flush=True)
 
 
-def scan(index, api=None, state=None):
+def scan(index, api=None, state=None, *, checked_camera=None):
     recognition = RecognitionCapture(api, state)
     cv = recognition.vision.cv
     mode = "STAGING RECORDING" if api is not None else "PREVIEW"
@@ -561,7 +581,8 @@ def scan(index, api=None, state=None):
         print("No linked enrollments are on this class roster. Visible faces will appear as Unknown.", flush=True)
 
     try:
-        with open_camera(cv, index) as capture:
+        with ExitStack() as stack:
+            capture = checked_camera if checked_camera is not None else stack.enter_context(open_camera(cv, index))
             setup_preview_window(cv)
             while True:
                 frame = recognition.preview(read_frame(cv, capture), preview_window_size(cv))
@@ -586,22 +607,44 @@ def recording_options(parser):
     parser.add_argument("--origin", default="http://127.0.0.1:8090")
 
 
-def active_session(api, *, start_pin=None, wait_once=None, report=print):
+def active_session(api, *, start_pin=None, check_camera=None, wait_once=None, report=print):
     get_model(YUNET)
     get_model(SFACE)
-    state = api.roster()
+    try:
+        state = api.roster()
+    except CameraApiError as error:
+        if wait_once is None or not error.retryable:
+            raise
+        state = {}
     if start_pin is not None and not state.get("active"):
-        opened = api.request("session/start", {"pin": start_pin()})
-        report("Opened the room session.")
+        pin = start_pin()
+        if not re.fullmatch(r"[0-9]{4,8}", pin):
+            raise RuntimeError("The instructor PIN must contain four to eight digits.")
+        check_camera()
+        try:
+            opened = api.request("session/start", {"pin": pin})
+        except CameraApiError as error:
+            if error.code != "SESSION_ACTIVE" and not error.retryable:
+                raise
+            state = api.roster()
+            if state.get("active"):
+                report("Joined the active room session.")
+                return state
+            raise
         state = api.roster()
         if state.get("session_id") != opened["session_id"]:
             raise RuntimeError("The staging session ended or changed before capture could start.")
+        report("Opened the room session.")
     elif wait_once is not None and not state.get("active"):
         report("Waiting for the room session to open.")
         while not state.get("active"):
             if wait_once():
                 return None
-            state = api.roster()
+            try:
+                state = api.roster()
+            except CameraApiError as error:
+                if not error.retryable:
+                    raise
     if not state.get("active"):
         raise RuntimeError("No active session in this camera's room. Start the staging class first.")
     return state
@@ -611,9 +654,18 @@ def record(args):
     api = CameraSession(args.origin)
     start_pin = (lambda: getpass("Instructor PIN: ")) if args.command == "start-session" else None
     wait_once = (lambda: time.sleep(1)) if getattr(args, "wait", False) else None
-    state = active_session(api, start_pin=start_pin, wait_once=wait_once)
-    print("Opening the camera for attendance. Press Q in the preview to stop.", flush=True)
-    scan(args.camera, api, state)
+    with ExitStack() as stack:
+        capture = None
+
+        def check_camera():
+            nonlocal capture
+            import cv2
+            capture = stack.enter_context(open_camera(cv2, args.camera))
+            read_frame(cv2, capture)
+
+        state = active_session(api, start_pin=start_pin, check_camera=check_camera, wait_once=wait_once)
+        print("Opening the camera for attendance. Press Q in the preview to stop.", flush=True)
+        scan(args.camera, api, state, checked_camera=capture)
 
 
 def main():

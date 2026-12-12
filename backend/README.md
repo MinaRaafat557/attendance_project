@@ -34,6 +34,8 @@ Before upgrading, back up PocketBase and close or reconcile any old active sessi
 
 ## Provision a room terminal
 
+In the admin portal, open **Terminals** to set or reset a professor's or TA's PIN by name. Select a room to check its devices, current session, and today's and tomorrow's timetable in Cairo time. **Refresh** updates the room status. A class can open up to 15 minutes early when it is published and an active assigned instructor has a PIN. If both assigned staff use the same PIN, reset one of them. A matching PIN shared by two eligible accounts is rejected and PocketBase records a warning without logging the PIN.
+
 Use an authorized admin session to call these routes. The browser session sends its cookie and CSRF header with each request. Private infrastructure operators can use their PocketBase Bearer credential on the backend.
 
 | Operation | Request | Result |

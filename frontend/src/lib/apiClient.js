@@ -202,12 +202,20 @@ export async function changePasscode(current_passcode, new_passcode) {
   return payload?.data || payload;
 }
 
-export async function startSessionWithPasscode(passcode) {
-  const payload = await request("/api/custom/session/passcode-start", {
-    method: "POST",
-    body: { passcode },
+export async function listTerminalInstructors() {
+  const result = await request("/api/custom/admin/instructor-pin");
+  return result.data;
+}
+
+export function setTerminalPin(accountId, pin) {
+  return request("/api/custom/admin/instructor-pin", {
+    method: "POST", body: { account_id: accountId, pin },
   });
-  return payload?.data || payload;
+}
+
+export async function getTerminalStatus(roomId) {
+  const result = await request("/api/custom/admin/terminal-status", { params: { room_id: roomId } });
+  return result.data;
 }
 
 export async function getTASubjects() {

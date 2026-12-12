@@ -11,6 +11,7 @@ export default function AdminLayout() {
   const navLinks = [
     { to: '/admin', icon: 'dashboard', label: i('campusOverview'), end: true },
     { to: '/admin/rooms', icon: 'meeting_room', label: i('campusRooms') },
+    { to: '/admin/terminals', icon: 'pin', label: i('campusTerminals') },
     { to: '/admin/users', icon: 'groups', label: i('campusUsers') },
     { to: '/admin/schedule', icon: 'calendar_month', label: i('campusSchedule') },
     { to: '/admin/reports', icon: 'analytics', label: i('campusReports') },

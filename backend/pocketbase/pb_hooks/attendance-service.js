@@ -74,9 +74,9 @@ function buildRoster(app, schedule) {
     return roster.sort();
 }
 
-function findSlot(app, room, now) {
+function roomSchedule(app, room, now) {
     const midnight = d.localMidnight(now);
-    const candidates = [];
+    const entries = [];
     for (const localDay of [midnight, midnight + d.day]) {
         const term = d.termAt(localDay);
         const weekday = d.weekdays[new Date(localDay).getUTCDay()];
@@ -86,12 +86,30 @@ function findSlot(app, room, now) {
             "start_time", 0, 0, { room, weekday, ...term }
         );
         for (const schedule of schedules) {
-            if (!schedule.getString("version_id")) continue;
             const window = d.occurrence(now, schedule.getString("start_time"), schedule.getString("end_time"), localDay);
-            if (window) candidates.push({ ...window, schedule });
+            entries.push({ schedule, window, date: new Date(localDay).toISOString().slice(0, 10) });
         }
     }
-    return d.chooseWindow(candidates);
+    return entries;
+}
+
+function chooseRoomSlot(entries) {
+    return d.chooseWindow(entries.filter(({ schedule, window }) => window && schedule.getString("version_id"))
+        .map(({ schedule, window }) => ({ ...window, schedule })));
+}
+
+function occurrenceKey(schedule, date) {
+    const cohort = schedule.getString("group_id") || schedule.getString("section_number") || schedule.getString("level");
+    return [schedule.getString("subject_id"), schedule.getString("session_type"), cohort,
+        date, schedule.getString("start_time")].join(":");
+}
+
+function hasOccurrence(app, schedule, date) {
+    return first(app, "sessions", "occurrence_key = {:key}", { key: occurrenceKey(schedule, date) });
+}
+
+function legacyActive(app, room) {
+    return first(app, "sessions", "status = 'Active' && occurrence_key = '' && schedule_id.room_id = {:room}", { room });
 }
 
 function lookupCredential(app, token) {
@@ -150,7 +168,7 @@ function staffScope(account) {
 }
 
 function authenticatePin(app, device, accounts, candidate, now) {
-    if (!accounts.length) return { rejection: reject(403, "BAD_PIN", "No eligible instructor PIN is configured") };
+    if (!accounts.length) return { rejection: reject(403, "BAD_PIN", "Incorrect instructor PIN") };
     const scopes = ["device:" + device.id, "room:" + device.getString("room_id"), ...accounts.map(staffScope)];
     if (!canTryPin(app, scopes, now)) {
         return { rejection: reject(429, "RATE_LIMITED", "Too many PIN attempts. Try again later") };
@@ -158,6 +176,9 @@ function authenticatePin(app, device, accounts, candidate, now) {
     const matches = accounts.filter((account) => pinMatches(account, candidate));
     if (matches.length !== 1) {
         failedPin(app, scopes, now);
+        if (matches.length > 1) {
+            app.logger().warn("Assigned instructors matched the same terminal PIN", "room", device.getString("room_id"));
+        }
         return { rejection: reject(403, "BAD_PIN", "Incorrect instructor PIN") };
     }
     return { account: matches[0] };
@@ -212,34 +233,34 @@ function openForRoom(app, room, now) {
     return session;
 }
 
-function courseLabel(app, session) {
-    const schedule = app.findRecordById("schedules", session.getString("schedule_id"));
+function courseDetails(app, schedule) {
     const subject = app.findRecordById("subjects", schedule.getString("subject_id"));
-    const name = subject.getString("name_en").replace(/[^\x20-\x7e]/g, "").trim();
-    const code = (subject.getString("subject_code") || subject.getString("code")).replace(/[^\x20-\x7e]/g, "").trim();
-    return (name || code || "Session active").slice(0, 16);
+    return {
+        name: subject.getString("name_en") || subject.getString("name_ar"),
+        code: subject.getString("subject_code") || subject.getString("code"),
+    };
 }
 
 function roomState(app, session) {
-    return session ? ok({
-        active: true, session_id: session.id, course_name: courseLabel(app, session),
+    if (!session) return ok({ active: false });
+    const { name, code } = courseDetails(app, app.findRecordById("schedules", session.getString("schedule_id")));
+    const label = [name, code].map((value) => value.replace(/[^\x20-\x7e]/g, "").trim()).find(Boolean);
+    return ok({
+        active: true, session_id: session.id, course_name: (label || "Session active").slice(0, 16),
         present: session.getInt("present_count"), total: session.getInt("total_students"),
-    }) : ok({ active: false });
+    });
 }
 
 function open(app, device, presentSession, input, now) {
     if (presentSession) return reject(409, "SESSION_ACTIVE", "A session is already open in this room");
     const room = device.getString("room_id");
-    if (first(app, "sessions", "status = 'Active' && occurrence_key = '' && schedule_id.room_id = {:room}", { room })) {
+    if (legacyActive(app, room)) {
         return reject(409, "SESSION_ACTIVE", "Resolve the legacy active session in this room before starting another");
     }
-    const slot = findSlot(app, room, now);
+    const slot = chooseRoomSlot(roomSchedule(app, room, now));
     if (!slot) return reject(404, "NO_SCHEDULE", "No published class is available in this room");
     const schedule = slot.schedule;
-    const cohort = schedule.getString("group_id") || schedule.getString("section_number") || schedule.getString("level");
-    const key = [schedule.getString("subject_id"), schedule.getString("session_type"), cohort,
-        slot.date, schedule.getString("start_time")].join(":");
-    if (first(app, "sessions", "occurrence_key = {:key}", { key })) {
+    if (hasOccurrence(app, schedule, slot.date)) {
         return reject(409, "SESSION_CLOSED", "This class occurrence already has a session");
     }
 
@@ -247,7 +268,7 @@ function open(app, device, presentSession, input, now) {
     if (instructor.rejection) return instructor.rejection;
     const roster = buildRoster(app, schedule);
     const session = make(app, "sessions", {
-        schedule_id: schedule.id, room_id: room, occurrence_key: key,
+        schedule_id: schedule.id, room_id: room, occurrence_key: occurrenceKey(schedule, slot.date),
         professor_id: schedule.getString("professor_id"), ta_id: schedule.getString("ta_id"),
         opened_by: instructor.account.id, status: "Active",
         scheduled_start: new Date(slot.start).toISOString(), scheduled_end: new Date(slot.end).toISOString(),
@@ -471,6 +492,88 @@ function revokeDevice(app, id) {
     app.save(device);
 }
 
+function instructorAccounts(app) {
+    const records = app.findRecordsByFilter("portal_accounts",
+        "(role = 'professor' || role = 'ta') && disabled = false", "email", 0, 0);
+    return Array.from(records).flatMap((account) => {
+        const profile = auth.profileFor(app, account);
+        if (!profile) return [];
+        return [{
+            id: account.id, role: profile.role, email: account.email(),
+            name: profile.record.getString("name_en") || profile.record.getString("name") ||
+                profile.record.getString("name_ar") || account.email(),
+            pin_configured: Boolean(account.getString("terminal_pin:hash")),
+        }];
+    });
+}
+
+function roomDrafts(app, principal, roomId, now) {
+    const timetable = require("./timetable.js");
+    const today = d.localMidnight(now);
+    const scopes = new Map();
+    for (const day of [today, today + d.day]) {
+        const date = new Date(day);
+        const term = d.termAt(day);
+        const key = term.semester + term.academic_year;
+        if (!scopes.has(key)) scopes.set(key, { term, days: [] });
+        scopes.get(key).days.push({ weekday: d.weekdays[date.getUTCDay()], date: date.toISOString().slice(0, 10) });
+    }
+    const result = [];
+    for (const { term, days } of scopes.values()) {
+        for (const level of ["1", "2", "3", "4"]) {
+            const draft = timetable.read(app, principal, { level, ...term }, now);
+            for (const [index, item] of (draft.draft_entries || []).entries()) {
+                const day = days.find((value) => value.weekday === item.day_of_week);
+                if (!day || item.room_id !== roomId) continue;
+                const subject = readRecord(app, "subjects", item.subject_id);
+                result.push({
+                    id: draft.draft_version_id + "-" + index, date: day.date,
+                    start: item.start_time, end: item.end_time,
+                    name: subject?.getString("name_en") || subject?.getString("name_ar") || "Draft class",
+                });
+            }
+        }
+    }
+    return result;
+}
+
+function terminalStatus(app, principal, roomId, now) {
+    if (!readRecord(app, "rooms", roomId)) d.fail(404, "ROOM_NOT_FOUND", "Room not found");
+    const devices = app.findRecordsByFilter("attendance_devices", "room_id = {:room} && revoked = false", "label", 0, 0, { room: roomId });
+    const entries = roomSchedule(app, roomId, now);
+    const selected = chooseRoomSlot(entries)?.schedule.id;
+    const active = first(app, "sessions",
+        "room_id = {:room} && status = 'Active' && occurrence_key != '' && scheduled_end > {:cutoff}",
+        { room: roomId, cutoff: new Date(now).toISOString().replace("T", " ") });
+    const legacy = Boolean(legacyActive(app, roomId));
+    const schedule = entries.map(({ schedule, window, date }) => {
+        const staff = staffForSchedule(app, schedule);
+        let state = "READY";
+        if (!schedule.getString("version_id")) state = "UNPUBLISHED";
+        else if (active?.getString("schedule_id") === schedule.id && window) state = "ACTIVE";
+        else if (!window) state = "OUTSIDE_WINDOW";
+        else if (active || legacy) state = "ROOM_BUSY";
+        else if (schedule.id !== selected) state = "OTHER_CLASS_SELECTED";
+        else if (hasOccurrence(app, schedule, date)) state = "OCCURRENCE_USED";
+        else if (!staff.length) state = "NO_INSTRUCTOR";
+        else if (!staff.some((account) => account.getString("terminal_pin:hash"))) state = "NO_PIN";
+        return {
+            id: schedule.id, date, state, ...courseDetails(app, schedule),
+            start: schedule.getString("start_time"), end: schedule.getString("end_time"),
+            missing_assignment: !staff.length,
+        };
+    });
+    return {
+        current: roomState(app, active).body, legacy, schedule,
+        drafts: roomDrafts(app, principal, roomId, now),
+        devices: Array.from(devices).map((device) => ({
+            id: device.id, label: device.getString("label"), face_enabled: device.getBool("face_enabled"),
+            last_seen: device.getString("last_seen"),
+            recently_seen: d.timestamp(device.getString("last_seen")) >= now - 3 * d.minute,
+        })),
+    };
+}
+
 function setPin(app, id, newPin) {
     if (!d.pin(newPin)) d.fail(400, "INVALID_PIN", "PIN must contain four to eight digits");
     const account = readRecord(app, "portal_accounts", id);
@@ -532,4 +635,5 @@ function expireOperations(app, now) {
 
 module.exports = {
     rosterFor, deviceCurrent, faceRoster, deviceWrite, correct, provisionDevice, revokeDevice, setPin, changePin, closeOverdue, expireOperations,
+    instructorAccounts, terminalStatus,
 };

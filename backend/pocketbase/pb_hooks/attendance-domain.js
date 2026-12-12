@@ -176,7 +176,7 @@ function percentage(attended, required) {
 }
 
 module.exports = {
-    AttendanceError, fail, transaction, hour, day, weekdays, slots, marks, timestamp, cairoDate, localMidnight,
+    AttendanceError, fail, transaction, hour, minute, day, weekdays, slots, marks, timestamp, cairoDate, localMidnight,
     termAt, semester, minutes, localDateLabel, closedSessions, occurrence, chooseWindow, uid, pin, validId,
     attendanceStatus, list, json, count, percentage,
 };

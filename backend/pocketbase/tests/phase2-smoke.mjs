@@ -116,12 +116,26 @@ const cameraB = expect(await request("POST", "/api/custom/admin/devices", {
 const token = deviceA.device_token;
 const terminal = (method, route, body, credential = token, operation = key()) =>
     request(method, "/api/device/v1/" + route, body, credential, operation);
-const pin = String(100000 + randomBytes(2).readUInt16BE());
+const pin = "0" + String(100000 + randomBytes(2).readUInt16BE());
 const sectionPin = String(300000 + randomBytes(2).readUInt16BE());
+const staffSetup = "/api/custom/admin/instructor-pin";
+const roomStatus = "/api/custom/admin/terminal-status?room_id=" + room.id;
+const instructorSetup = async () => expect(await request("GET", staffSetup), 200, "List instructor PIN status")
+    .data.find((item) => item.id === professorAuth.id);
+assert.equal((await instructorSetup()).pin_configured, false);
+expect(await request("GET", staffSetup, undefined, professorAuth.token), 401, "Instructor cannot list PIN setup");
+expect(await request("GET", roomStatus, undefined, professorAuth.token), 401, "Instructor cannot inspect terminal setup");
 expect(await request("POST", "/api/custom/admin/instructor-pin", { account_id: professorAuth.id, pin }), 204, "Set instructor PIN");
 expect(await request("POST", "/api/custom/admin/instructor-pin", { account_id: taAuth.id, pin: sectionPin }), 204, "Set TA PIN");
 expect(await terminal("GET", "session/current", undefined, professorAuth.token), 401, "Portal token rejected by terminal");
 expect(await terminal("POST", "session/start", { pin }), 404, "Unpublished room unavailable");
+const configuredInstructor = await instructorSetup();
+assert.equal(configuredInstructor.pin_configured, true);
+assert.deepEqual(Object.keys(configuredInstructor).sort(), ["id", "role", "email", "name", "pin_configured"].sort());
+const unpublishedRoom = expect(await request("GET", roomStatus), 200, "Inspect unpublished room").data;
+assert.equal(unpublishedRoom.current.active, false);
+assert.equal(unpublishedRoom.schedule.length, 0);
+assert.equal(unpublishedRoom.devices.some((item) => item.id === deviceA.device_id && item.recently_seen), true);
 
 for (const row of [
     { ...entry, professor_id: otherProfessor.id, group_id: otherGroup.id },
@@ -135,6 +149,7 @@ const before = { ...entry, start_time: "09:00", end_time: "10:00" };
 const after = { ...entry, start_time: "10:00", end_time: "11:00" };
 const adjacentDraft = expect(await save([before, after]), 200, "Allow an adjacent slot").data.version_id;
 const firstDraft = expect(await save([entry]), 200, "Save valid draft").data.version_id;
+assert.equal(expect(await request("GET", roomStatus), 200, "Inspect own unpublished room draft").data.drafts.length, 1);
 const stale = expect(await save([entry]), 200, "Save concurrent draft").data.version_id;
 const sameSavedAt = new Date().toISOString();
 for (const version of [adjacentDraft, firstDraft, stale]) {
@@ -143,6 +158,7 @@ for (const version of [adjacentDraft, firstDraft, stale]) {
 assert.equal(expect(await schedules(), 200, "Read schedules").totalItems, 0);
 assert.deepEqual(expect(await view(), 200, "Read draft").data.draft_entries, [entryWithDefaults(entry)]);
 expect(await publish(firstDraft), 200, "Publish timetable");
+assert.equal(expect(await request("GET", roomStatus), 200, "Inspect published room timetable").data.drafts.length, 0);
 expect(await publish(stale), 409, "Reject stale publication");
 const nextLevelSubject = await create("subjects", { name_en: "Fixture Level Two", name_ar: "Fixture", department: "Test",
     code: "P202", subject_code: "P202", level: 2 });
@@ -156,11 +172,14 @@ assert.equal(crossLevel.code, "TIMETABLE_CONFLICT");
 console.log("PASS isolated drafts, three conflict types, and stale revision rejection");
 
 const startId = key();
+assert.equal(expect(await request("GET", roomStatus), 200, "Inspect ready room").data.schedule.some((item) => item.state === "READY"), true);
 const opened = expect(await terminal("POST", "session/start", { pin }, token, startId), 200, "Open room");
 assert.equal(opened.total, 3);
 assert.equal(opened.present, 0);
 assert.equal(expect(await terminal("POST", "session/start", { pin }, token, startId), 200, "Replay start").session_id, opened.session_id);
 const session = opened.session_id;
+assert.equal(expect(await request("GET", roomStatus), 200, "Inspect open room").data.current.session_id, session);
+assert.equal(expect(await terminal("POST", "session/start", { pin }), 409, "Separate start sees active session").code, "SESSION_ACTIVE");
 expect(await terminal("GET", "face-roster"), 403, "Keep the roster private from ordinary terminals");
 expect(await terminal("POST", "face-attendance", { session_id: session, student_ids: [first.id] }), 403,
     "Keep face check-in private from ordinary terminals");
@@ -204,6 +223,8 @@ expect(await publish(nextDraft), 200, "Publish replacement");
 const restored = expect(await terminal("GET", "session/current"), 200, "Read room state after publication");
 assert.equal(restored.session_id, session);
 const closed = { session_id: session, pin };
+assert.equal(expect(await terminal("POST", "session/close", { session_id: session, pin: sectionPin }), 403,
+    "Another instructor cannot close the opener's session").code, "BAD_PIN");
 const closeId = key();
 expect(await terminal("POST", "session/close", closed, token, closeId), 200, "Close room");
 expect(await terminal("POST", "session/close", closed, token, closeId), 200, "Replay close");

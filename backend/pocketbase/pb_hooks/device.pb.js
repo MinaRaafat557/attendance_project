@@ -68,6 +68,24 @@ routerAdd("POST", "/api/custom/admin/instructor-pin", (c) => {
     });
 });
 
+routerAdd("GET", "/api/custom/admin/instructor-pin", (c) => {
+    const routes = require(__hooks + "/attendance-routes.js");
+    return routes.run(c, () => {
+        routes.requireRole(c, ["admin"]);
+        const service = require(__hooks + "/attendance-service.js");
+        return routes.data(c, service.instructorAccounts($app));
+    });
+});
+
+routerAdd("GET", "/api/custom/admin/terminal-status", (c) => {
+    const routes = require(__hooks + "/attendance-routes.js");
+    return routes.run(c, () => {
+        const principal = routes.requireRole(c, ["admin"]);
+        const service = require(__hooks + "/attendance-service.js");
+        return routes.data(c, service.terminalStatus($app, principal, c.requestInfo().query?.room_id, Date.now()));
+    });
+});
+
 cronAdd("close_due_attendance_sessions", "* * * * *", () => {
     const service = require(__hooks + "/attendance-service.js");
     const now = Date.now();

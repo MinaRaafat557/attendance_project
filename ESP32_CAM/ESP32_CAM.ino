@@ -7,8 +7,8 @@
 // WiFi Settings
 // =====================================
 
-const char* ssid = "tedata";
-const char* password = "*12345678*";
+const char* ssid = "";
+const char* password = "";
 
 // =====================================
 // Camera Settings

@@ -80,6 +80,19 @@ assert.ok(check(await request(records + "rooms?page=1&perPage=10&sort=room_code"
     .data.items.some((row) => row.id === room.id));
 check(await request(records + "sessions?status=Active&sort=-start_time&expand=schedule_id.subject_id", admin), 200,
     "Read operational session list");
+const pinSetupPath = "/api/custom/admin/instructor-pin";
+const instructor = check(await request(pinSetupPath, admin), 200, "List instructors in the admin portal")
+    .data.find((item) => item.email === tokenSet.professor.email);
+const setTerminalPin = { method: "POST", body: { account_id: instructor.id, pin: "0123" } };
+check(await request(pinSetupPath, { ...setTerminalPin, cookie: admin.cookie }), 401, "Require CSRF for PIN changes");
+check(await request(pinSetupPath, { ...setTerminalPin, ...tokenSet.professor }), 401, "Require admin for PIN reset");
+check(await request(pinSetupPath, { ...setTerminalPin, ...admin }), 204, "Set terminal PIN in the admin portal");
+assert.equal(check(await request(pinSetupPath, admin), 200, "Refresh PIN status")
+    .data.find((item) => item.id === instructor.id).pin_configured, true);
+check(await request("/api/custom/session/change-passcode", {
+    ...tokenSet.professor, method: "POST", body: { current_passcode: "0123", new_passcode: "04567" },
+}), 200, "Instructor can still change their terminal PIN");
+check(await request("/api/custom/admin/terminal-status?room_id=" + room.id, admin), 200, "Inspect terminal room in the admin portal");
 check(await request(records + "rooms/" + room.id, { ...admin, method: "DELETE" }), 204, "Delete unassigned test room");
 check(await request(records + "portal_accounts", admin), 404, "Exclude infrastructure collections");
 

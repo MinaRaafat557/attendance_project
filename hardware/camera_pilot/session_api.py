@@ -11,6 +11,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class CameraApiError(RuntimeError):
+    def __init__(self, message, *, code=None, retryable=False):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+
 class CameraSession:
     def __init__(self, origin, *, require_device=True, device_token=None):
         if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", origin):
@@ -37,13 +44,19 @@ class CameraSession:
             except HTTPError as error:
                 with error:
                     try:
-                        message = json.load(error).get("message")
+                        payload = json.load(error)
                     except ValueError:
-                        message = None
-                raise RuntimeError(message or f"PocketBase returned HTTP {error.code}.") from None
+                        payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                retryable = error.code in (408, 502, 503, 504)
+                if retryable and attempt == 0:
+                    continue
+                raise CameraApiError(payload.get("message") or f"PocketBase returned HTTP {error.code}.",
+                                     code=payload.get("code"), retryable=retryable) from None
             except (URLError, TimeoutError):
                 if attempt == 1:
-                    raise RuntimeError(f"Could not reach PocketBase at {self.origin}.") from None
+                    raise CameraApiError(f"Could not reach PocketBase at {self.origin}.", retryable=True) from None
 
     def roster(self):
         return self.request("face-roster")

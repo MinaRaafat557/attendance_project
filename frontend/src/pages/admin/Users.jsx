@@ -636,7 +636,6 @@ export default function AdminUsers() {
                       <th className="px-4 py-3">Email</th>
                       <th className="px-4 py-3">Department</th>
                       <th className="px-4 py-3">Assigned Subjects</th>
-                      <th className="px-4 py-3">Session Passcode</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3">Actions</th>
                     </tr>
@@ -649,7 +648,6 @@ export default function AdminUsers() {
                         <td className="px-4 py-3">{professor.email || "-"}</td>
                         <td className="px-4 py-3">{professor.department || "-"}</td>
                         <td className="px-4 py-3">{(professor.expand?.assigned_subjects || []).length}</td>
-                        <td className="px-4 py-3">••••••</td>
                         <td className="px-4 py-3">{professor.status || "active"}</td>
                         <td className="px-4 py-3">
                           <button
@@ -665,7 +663,7 @@ export default function AdminUsers() {
                     ))}
                     {professors.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-4 py-6 text-[var(--color-text-secondary)] text-center">
+                        <td colSpan={7} className="px-4 py-6 text-[var(--color-text-secondary)] text-center">
                           No professors found.
                         </td>
                       </tr>
